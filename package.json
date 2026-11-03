@@ -33,6 +33,8 @@
     "test-voice:system": "node scripts/test-voice-system.mjs",
     "test-encoding": "node scripts/test-encoding.mjs",
     "send-voice": "node scripts/send-voice.mjs",
+    "publish-song": "node scripts/publish-song.mjs",
+    "test-voice:songs": "node scripts/test-voice-songs.mjs",
     "voice-gui": "cd ../voice-tool && node voice-gui.mjs",
     "voice-cli": "cd ../voice-tool && node voice-cli.mjs",
     "test-console": "node scripts/test-console.mjs",

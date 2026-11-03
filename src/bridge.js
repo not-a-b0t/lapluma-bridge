@@ -25,6 +25,8 @@ import { buildBiliBriefBlock } from './bili-brief.js';
 import { safeFetchBuffer, safeFetchBinary, looksLikeImageBuffer } from './safe-fetch.js';
 import { normalizeImageForModel } from './media-normalize.js';
 import { AUDIO_EXTS, cleanupTemp, describeAudio, formatBytes, formatDuration, inspectAudio, listAudioFiles, parseTargetKey, processAudioVolume, resolveAudioProcessing, resolveAudioSource, resolveFfmpeg, safeJoinLibrary } from './send-voice-lib.js';
+// 歌单的唯一事实来源是语音库目录：扫目录得到「能唱的歌」，发布脚本按同一规范入库。
+import { findLibrarySong, listLibrarySongTitles } from './song-library.js';
 import { discoverSnowLumaConnection, persistSnowLumaEndpoint, persistToken } from './snowluma-conn.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { extractForwardIds, forwardIdFromData, sanitizeForwardId, formatForwardResponse } from './forward.js';
@@ -1896,30 +1898,22 @@ async function main() {
    * 返回 { messageId, detail, verified, readback }。
    */
   function coverAudioDir() {
-    return path.join(ROOT, 'audio');
+    // 语音库目录以配置为准（socialV2.voice.dir，默认 audio/）；
+    // 以前这里写死 ROOT/audio，换了目录后歌单和播放会各看一个地方。
+    return voiceCfg().dir;
   }
 
-  // 列出语音库里所有完整翻唱的歌名（扫目录，所以新加的歌自动出现在歌单里）。
+  // 歌单 = 语音库里的成曲（命名规范 `羽毛笔-翻唱-<歌名>.mp3`，兼容历史 `羽毛笔-RVC-`）。
+  // 每次拼提示词都重新扫目录，所以训练出的新歌入库后立刻出现在所有会话里。
   function listCoverSongs() {
-    try {
-      return fs.readdirSync(coverAudioDir())
-        .filter((n) => n.startsWith('羽毛笔-RVC-') && n.toLowerCase().endsWith('.mp3'))
-        .map((n) => n.replace(/^羽毛笔-RVC-/, '').replace(/\.mp3$/i, ''))
-        .sort();
-    } catch {
-      return [];
-    }
+    return listLibrarySongTitles(coverAudioDir());
   }
 
-  // 从语音库里按歌名找完整翻唱歌（先精确，再包含匹配）。
+  // 从语音库里按歌名找完整翻唱歌（精确 → 忽略大小写/空格 → 问句包含）。
+  // 返回实际文件条目：不能再用歌名反推文件名，否则历史前缀 / 非 mp3 成品会点不响。
   function findCoverFile(name) {
-    const want = String(name ?? '').trim();
-    if (!want) return null;
-    const all = listCoverSongs();
-    const exact = all.find((s) => s === want);
-    const pick = exact ?? all.find((s) => want.includes(s)) ?? null;
-    if (!pick) return null;
-    return { song: pick, file: path.join(coverAudioDir(), `羽毛笔-RVC-${pick}.mp3`) };
+    const found = findLibrarySong(coverAudioDir(), name);
+    return found ? { song: found.title, file: found.path } : null;
   }
 
   async function sendVoiceForV2(key, voiceRef, { label = '', verify = null, readback = false, audio = null } = {}) {
@@ -6144,6 +6138,9 @@ async function main() {
               dir: agentCall ? undefined : voice.dir,
               count: items.length,
               voices: items,
+              // 歌单 = 语音库里认得出的成曲。和提示词里的【能唱的歌】同一个函数，
+              // 所以这里看见的就是 AI 下一轮会看到的（方便确认新歌是否已经同步上）。
+              songs: listCoverSongs(),
               limits: { maxSeconds: voice.maxSeconds, maxBytes: voice.maxBytes, maxPerMinute: voice.maxPerMinute, maxPerHour: voice.maxPerHour },
               // ⚠️ 提示语里也不能出现绝对路径：AI 通道下同样要脱敏（dir 字段已经抑制了，
               // 但这里的模板字符串曾无条件插值 voice.dir —— 等于从旁边的字段又漏出去一次）。

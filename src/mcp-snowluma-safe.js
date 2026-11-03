@@ -1251,6 +1251,46 @@ if (cfg.socialV2?.tools?.sendImage !== false) {
   );
 }
 
+if (cfg.socialV2?.tools?.sendSvg !== false) {
+  server.tool(
+    'qq_svg',
+    '【桥接能力，不是本地工具，可以用】用**你自己写的 SVG**画一张图或做一小段视频，服务器直接渲染并发到当前会话。'
+    + '触发词：对方明确说「画张图」/「用 SVG（矢量、代码）画」时用 kind="image"；说「做个视频」时用 kind="video"。'
+    + '普通的「画一张 / 来张图 / 生成图片」仍然用 qq_draw（生图 API），两者不要混用。'
+    + 'SVG 要求：完整 <svg>（带 viewBox，建议 1000×1000 或 1280×720），只用形状/路径/渐变/文字，不引用外部图片/字体/脚本；中文字体写 font-family="Microsoft YaHei, sans-serif"。'
+    + '视频两种做法：① 单张 svg + motion 运镜（zoom-in / zoom-out / pan-left / pan-right / pan-up / pan-down / pulse / shake / float / none，默认 zoom-in，seconds 默认 4，最长 12）；'
+    + '② frames 数组（2~60 张 SVG 逐帧动画，按 seconds 均匀播放）。视频在 QQ 里是独立消息、不能带 caption；想说明请另发一条 qq_send_message。'
+    + '调用前先回一句「在画了 / 在做，等我一下」；同一个请求不要重复调用，失败最多改一两次再试。',
+    {
+      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号（发回这个会话）'),
+      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      kind: z.enum(['image', 'video']).optional().describe('image=画一张图（默认）；video=做一小段视频'),
+      svg: z.string().optional().describe('你自己写的完整 SVG 源码；画图和单张+运镜视频都需要'),
+      frames: z.array(z.string()).optional().describe('逐帧动画：2~60 个完整 SVG，每帧一张（做视频时与 svg 二选一）'),
+      motion: z.enum(['zoom-in', 'zoom-out', 'pan-left', 'pan-right', 'pan-up', 'pan-down', 'pulse', 'shake', 'float', 'none']).optional().describe('单张 SVG 做视频时的运镜，默认 zoom-in'),
+      seconds: z.number().optional().describe('视频时长（秒），1~12，默认 4'),
+      fps: z.number().optional().describe('单张+运镜时的帧率，12~30，默认 24'),
+      width: z.number().optional().describe('画布宽上限（图片默认 900，视频默认 720）'),
+      height: z.number().optional().describe('画布高上限（图片默认 900，视频默认 720）'),
+      background: z.string().optional().describe('背景色（十六进制，如 #05080f）'),
+      caption: z.string().optional().describe('图片下方的说明（≤200 字；视频不能带，请另发文字）')
+    },
+    async ({ key, token, kind, svg, frames, motion, seconds, fps, width, height, background, caption }) => {
+      try {
+        const data = await agentApi('/api/socialV2/svg', {
+          method: 'POST',
+          body: JSON.stringify({ key, kind, svg, frames, motion, seconds, fps, width, height, background, caption }),
+          headers: { 'x-agent-token': token },
+          timeoutMs: 240000
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `SVG 绘制失败：${error?.message ?? error}` }], isError: true };
+      }
+    }
+  );
+}
+
 if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.sendVoice !== false) {
   server.tool(
     'qq_send_voice',

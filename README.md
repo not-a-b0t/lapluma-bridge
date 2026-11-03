@@ -273,10 +273,12 @@ qq-bridge/
   plugins/qq-mode-console  # DSH 插件：注册 qq-mode 设置命名空间（仅 host 半，UI 卡片未实现）
   src/
     bridge.js           # 主程序
+    song-library.js     # 语音库成曲：命名规范 / 歌单扫描 / 按歌名查找 / 发布入库
     dsh-client.js       # Node 版 DSH API 客户端（WS 下行）
     md-to-plain.js      # Markdown → QQ 纯文本
     self-test.js        # DSH 侧自测
   scripts/              # 测试/运维脚本（含 postinstall 的 patch-snowluma-sdk.mjs）
+    publish-song.mjs    # 训练成品按 `羽毛笔-翻唱-<歌名>.mp3` 入库（可选 scp 同步线上语音库）
     patch-snowluma-sdk.mjs  # 修补 SDK 的 ESM 打包 bug（postinstall 自动执行）
   state/                # 运行时数据（不入库）
 ```
@@ -291,6 +293,17 @@ qq-bridge/
 > node voice-cli.mjs list       # 可发的群聊/私聊 + 语音库
 > node voice-cli.mjs            # 交互菜单
 > node voice-gui.mjs            # 图形界面（本地小服务 + 浏览器 UI）
+> ```
+>
+> 🎵 **训练出来的翻唱怎么进语音库 / 歌单**：成品按 `羽毛笔-翻唱-<歌名>.mp3` 放进语音库目录
+> （`audio/`，或配置项 `socialV2.voice.dir` 指向的目录）即可；提示词里的【能唱的歌】由桥接
+> **每次扫描语音库自动生成**，新歌不需要改人格卡或提示词。训练脚本收尾时用一条命令完成
+> 规范命名、入库和（可选）同步线上：
+>
+> ```bash
+> node scripts/publish-song.mjs out/羽毛笔-翻唱-群青.mp3
+> node scripts/publish-song.mjs out/羽毛笔-翻唱-群青.mp3 \
+>   --remote user@host:/远端/语音库/audio --ssh-key ~/.ssh/key
 > ```
 
 ## SnowLuma 版本与上游健康（「连上了但收不到消息」）

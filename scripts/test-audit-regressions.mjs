@@ -25,6 +25,7 @@
 //   R21 已持久化的 social-v2.json 旧关键词在加载时自动清掉
 //   R22 繁忙队列里已处理的过期队头不得挡住后来还没答的直接唤醒
 //   R23 登录昵称是「大肥鱼」等模型外号时，只有群名片/群昵称才算「叫名字」
+//   R24 群友的 / 管理命令静默丢弃，不再直接回复「管理命令仅管理员可用」
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -674,6 +675,29 @@ await test('R23 群名片才算叫名字；登录昵称是 DeepSeek 外号时不
       'atMention',
       '@ 机器人仍然必须唤醒'
     );
+  } finally { await h.close(); }
+});
+
+// ── R24. 群友的管理命令只拦截，不直接回复「管理命令仅管理员可用」──────────
+// 生产问题：群友在群里发任何 / 开头的内容，桥接都会直接回一句「管理命令仅管理员可用。」，
+// 既让羽毛笔在群里说系统话，也等于告诉全群这里有管理命令。现在群友的管理命令静默丢弃
+// （活动日志仍记一笔），管理员的命令照常硬执行。
+await test('R24 群友管理命令被静默拦截，管理员命令照常回复', async () => {
+  const h = await bridgeHarness();
+  try {
+    h.setMode('chat');
+    const before = h.calls.sent.length;
+    const message = (userId, text) => ({
+      self_id: '999', group_id: '456', user_id: userId, message_id: 1,
+      message: [{ type: 'text', data: { text } }]
+    });
+    await h.handleIncoming('group', 456, message('111', '/role 傲娇助手'), h.cfg);
+    assert.equal(h.calls.sent.length, before, '群友的 / 管理命令不得触发任何 QQ 回复');
+    assert.equal(h.state.sessions['group:456'], undefined, '群友的 / 管理命令不得创建 agent 会话');
+
+    await h.handleIncoming('group', 456, message('123', '/status'), h.cfg);
+    assert.equal(h.calls.sent.length, before + 1, '管理员的 /status 仍应有一条回复');
+    assert.match(h.calls.sent.at(-1).text, /会话/, '/status 回复内容应保持原样');
   } finally { await h.close(); }
 });
 

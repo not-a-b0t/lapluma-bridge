@@ -23,6 +23,7 @@
 //   R19 active（anyMessage）下被 @ 仍记成 atMention，不与广谱触发共用限频预算
 //   R20 旧 DeepSeek/AI 别名只算话题，不得再触发唤醒；第二人称提问仍生效
 //   R21 已持久化的 social-v2.json 旧关键词在加载时自动清掉
+//   R22 繁忙队列里已处理的过期队头不得挡住后来还没答的直接唤醒
 //   R23 登录昵称是「大肥鱼」等模型外号时，只有群名片/群昵称才算「叫名字」
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -601,6 +602,38 @@ await test('R21 旧 social-v2.json 的旧别名在加载时清掉', async () => 
       null,
       '加载旧状态后也不能再被 deepseek 唤醒'
     );
+  } finally { await h.close(); }
+});
+
+// ── R22. 过期队头不得挡住后来还没答的直接唤醒 ────────────────────────────────
+// 回合结束补发繁忙暂存唤醒时，旧实现只检查队头：队头是「上一回合已经处理过」的
+// 旧消息就直接 skip 返回，后面真正没人答的 @ 永远等不到下一轮 replay。生产日志里
+// 能看到「繁忙期间唤醒 atMention@seqN 已经回答过」之后，队列里后面的 @ 再没人接。
+await test('R22 繁忙期间未答复的直接唤醒不会被过期队头挡住', async () => {
+  const h = await bridgeHarness({ config: { socialV2: { proactive: { enabled: false } } } });
+  try {
+    h.setMode('reserved2');
+    const st = h.getSocialV2State('group:456');
+    const now = Date.now();
+    // seq 11：回合开始前就被处理过（机器人随后发过言）→ 应跳过；
+    // seq 12：回合开始后才到，且机器人之后没再发过言 → 必须补发。
+    st.unread = [];
+    st.lastUnreadSeq = 12;
+    st.recentMessages = [
+      { seq: 11, time: now - 120000, isSelf: false, sender: '群友', userId: '111', text: '@羽毛笔 在吗', plain: '@羽毛笔 在吗' },
+      { seq: 12, time: now - 60000, isSelf: false, sender: '群友', userId: '111', text: '@羽毛笔 看看这个', plain: '@羽毛笔 看看这个' }
+    ];
+    st.lastAiReplyAt = now - 90000; // 只答过 seq 11，这之后一直没说话
+    st.pendingWakeReasons = [
+      { reason: 'keyword:羽毛笔', seq: 11 },
+      { reason: 'atMention', seq: 12 }
+    ];
+    const result = h.replayPendingWakeReasonsV2('group:456');
+    assert.equal(result?.action, 'replayed', '未答复的 @ 必须补发，不能被过期队头挡住');
+    assert.equal(result?.reason, 'atMention', '补发的应是真正未答复的那条原因');
+    assert.equal(st.pendingWakeReasons.length, 0, '已处理的旧队列项应被丢弃，不留在队列里');
+    assert.ok(st.pendingWakeTimer, '补发应安排一次唤醒');
+    assert.equal(st.pendingWakeReason, 'atMention', '安排出去的原因必须是未答复的 @');
   } finally { await h.close(); }
 });
 

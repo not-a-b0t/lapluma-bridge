@@ -9052,6 +9052,8 @@ async function main() {
         lastActionAt: 0,
         agentToken: crypto.randomBytes(16).toString('hex'),
         bootstrapSent: false,
+        // 只记录计入自主唤醒限频的时间点（replyCheck/timeout/proactiveCheck/bootstrap）；
+        // 用户直接触发的唤醒（@/私聊/提问/拍一拍/点名/关键词/控制台手动）不受限，也不写这里。
         wakeTimes: [],
         sendTimes: [],
         stickerCollectTimes: [],
@@ -9122,6 +9124,7 @@ async function main() {
             lastActionAt: Number(val.lastActionAt) || 0,
             agentToken,
             bootstrapSent: !!val.bootstrapSent,
+            // 其余自主唤醒的时间戳；用户直接唤醒不参与限频，也不写在这里。
             wakeTimes: Array.isArray(val.wakeTimes) ? val.wakeTimes : [],
             sendTimes: Array.isArray(val.sendTimes) ? val.sendTimes : [],
             stickerCollectTimes: Array.isArray(val.stickerCollectTimes) ? val.stickerCollectTimes : [],
@@ -10743,7 +10746,6 @@ async function main() {
   function evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf) {
     if (kind === 'private') return 'private';
     const tr = st.wakeConfig?.triggers ?? {};
-    if (tr.anyMessage) return 'anyMessage';
     if (tr.atMention) {
       const atSelf = Array.isArray(event?.message) && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === String(event?.self_id ?? ''));
       if (atSelf || quoteTargetIsSelf) return 'atMention';
@@ -10775,6 +10777,10 @@ async function main() {
         return `speaker:${senderLabel}`;
       }
     }
+    // 广谱触发放在具体触发之后：active 模式（anyMessage）下被 @ 仍然记成
+    // atMention，而不是 anyMessage —— 这样「有人直接找你」不会和「随便接一句」
+    // 共用同一个低优先级限频预算。
+    if (tr.anyMessage) return 'anyMessage';
     if (Number(tr.probability) > 0 && Math.random() < Number(tr.probability)) return 'probability';
     return null;
   }
@@ -11156,6 +11162,7 @@ async function main() {
       return;
     }
     const st = getSocialV2State(key);
+    const directWake = isDirectWakeReasonV2(reason);
     // 防重入：如果该会话已经有一个 DSH turn 在进行中（AI 正在思考/调用工具），
     // 或已有排队/在途 prompt，则不再投递新的候选唤醒，避免“思维链进行中又塞入一个 question 唤醒”。
     if (isConversationBusyV2(key, st)) {
@@ -11169,44 +11176,55 @@ async function main() {
       log(`[reserved2] 会话繁忙，暂存唤醒原因 ${key}（${reason}@seq${seq}，原因=${busyReasonV2(key, st)}）`);
       return;
     }
-    // 唤醒频率硬限制：超限则**延后重试**，不能直接丢弃。直接 return 的后果：
-    //   · timeout 唤醒时 setupSleepTimerV2 已经清空 sleepTimer，丢弃后这个会话会停在
-    //     「infinite=false、sleepUntil 已过期、没有任何定时器」的静默态，除非重启或
-    //     主动机会兜底（默认 30~90 分钟）才可能恢复；
-    //   · @/提问被丢弃则要等下一条消息才可能再唤醒。
-    // 重试仍然遵守限频（等到窗口腾出位置），只是把「这一枪」补回来。
+    // 唤醒频率硬限制：只约束「自主唤醒」（回复检查/定时器/主动机会），
+    // 用户直接找上来（@/私聊/提问/拍一拍/点名）永远放行 —— 否则机器人回完一句
+    // 就自己排一次 replyCheck，20 分钟就能把预算吃满，随后真正的问题要等一小时。
+    // 超限的自主唤醒仍延后重试（timeout 不能丢），但 replyCheck 直接跳过：
+    // 它只是补看一眼，新消息会自然重新唤醒，没必要继续占着重试定时器。
     const now = Date.now();
-    const maxPerMinute = Number(cfg.socialV2?.wake?.maxWakePerMinute) || 0;
-    const maxPerHour = Number(cfg.socialV2?.wake?.maxWakePerHour) || 0;
-    const recentMinute = (st.wakeTimes || []).filter((t) => now - t < 60000).length;
-    const recentHour = (st.wakeTimes || []).filter((t) => now - t < 3600000).length;
-    if ((maxPerMinute > 0 && recentMinute >= maxPerMinute) || (maxPerHour > 0 && recentHour >= maxPerHour)) {
-      let retryAfterMs = 0;
-      if (maxPerMinute > 0 && recentMinute >= maxPerMinute) {
-        const times = (st.wakeTimes || []).filter((t) => now - t < 60000).sort((a, b) => a - b);
-        if (times.length) retryAfterMs = Math.max(retryAfterMs, 60000 - (now - times[0]) + 500);
+    if (!directWake) {
+      const maxPerMinute = Number(cfg.socialV2?.wake?.maxWakePerMinute) || 0;
+      const maxPerHour = Number(cfg.socialV2?.wake?.maxWakePerHour) || 0;
+      const recentMinute = (st.wakeTimes || []).filter((t) => now - t < 60000).length;
+      const recentHour = (st.wakeTimes || []).filter((t) => now - t < 3600000).length;
+      if ((maxPerMinute > 0 && recentMinute >= maxPerMinute) || (maxPerHour > 0 && recentHour >= maxPerHour)) {
+        if (wakeReasonBaseV2(reason) === 'replyCheck') {
+          log(`[reserved2] 唤醒频率超限，跳过本次回复检查 ${key}（${reason}）；新消息会重新触发唤醒`);
+          return;
+        }
+        let retryAfterMs = 0;
+        if (maxPerMinute > 0 && recentMinute >= maxPerMinute) {
+          const times = (st.wakeTimes || []).filter((t) => now - t < 60000).sort((a, b) => a - b);
+          if (times.length) retryAfterMs = Math.max(retryAfterMs, 60000 - (now - times[0]) + 500);
+        }
+        if (maxPerHour > 0 && recentHour >= maxPerHour) {
+          const times = (st.wakeTimes || []).filter((t) => now - t < 3600000).sort((a, b) => a - b);
+          if (times.length) retryAfterMs = Math.max(retryAfterMs, 3600000 - (now - times[0]) + 500);
+        }
+        // 每次只等一小段（最长 60s）：小时级限频不会一次性睡满一小时而错过中途可用的窗口。
+        const waitMs = Math.min(60000, Math.max(1000, Math.round(retryAfterMs) || 5000));
+        if (!st.rateLimitRetryTimer) {
+          st.rateLimitRetryTimer = setTimeout(() => {
+            st.rateLimitRetryTimer = null;
+            // 消息类原因在重试前再确认一次：等待窗口里消息可能已被别的回合处理掉，
+            // 没必要为一条已经处理过的消息再唤醒一次（定时器类原因与未读无关，不检查）。
+            if (!isTimerWakeReason(reason) && !(Array.isArray(st.unread) && st.unread.length > 0)) {
+              log(`[reserved2] 限频重试前发现未读已清空，跳过 ${key}（${reason}）`);
+              return;
+            }
+            void sendWakePromptV2(key, reason).catch((error) => log(`[reserved2] 限频重试唤醒异常 ${key}:`, error?.message ?? error));
+          }, waitMs);
+          st.rateLimitRetryTimer.unref?.();
+        }
+        log(`[reserved2] 唤醒频率超限，${Math.round(waitMs / 1000)}s 后重试 ${key}（${reason}）`);
+        return;
       }
-      if (maxPerHour > 0 && recentHour >= maxPerHour) {
-        const times = (st.wakeTimes || []).filter((t) => now - t < 3600000).sort((a, b) => a - b);
-        if (times.length) retryAfterMs = Math.max(retryAfterMs, 3600000 - (now - times[0]) + 500);
-      }
-      // 每次只等一小段（最长 60s）：小时级限频不会一次性睡满一小时而错过中途可用的窗口。
-      const waitMs = Math.min(60000, Math.max(1000, Math.round(retryAfterMs) || 5000));
-      if (!st.rateLimitRetryTimer) {
-        st.rateLimitRetryTimer = setTimeout(() => {
-          st.rateLimitRetryTimer = null;
-          // 消息类原因在重试前再确认一次：等待窗口里消息可能已被别的回合处理掉，
-          // 没必要为一条已经处理过的消息再唤醒一次（定时器类原因与未读无关，不检查）。
-          if (!isTimerWakeReason(reason) && !(Array.isArray(st.unread) && st.unread.length > 0)) {
-            log(`[reserved2] 限频重试前发现未读已清空，跳过 ${key}（${reason}）`);
-            return;
-          }
-          void sendWakePromptV2(key, reason).catch((error) => log(`[reserved2] 限频重试唤醒异常 ${key}:`, error?.message ?? error));
-        }, waitMs);
-        st.rateLimitRetryTimer.unref?.();
-      }
-      log(`[reserved2] 唤醒频率超限，${Math.round(waitMs / 1000)}s 后重试 ${key}（${reason}）`);
-      return;
+    }
+    // 用户直接唤醒优先：清掉排队中的低优先级自主重试，避免等下又为同一段对话补一枪。
+    if (directWake && st.rateLimitRetryTimer) {
+      clearTimeout(st.rateLimitRetryTimer);
+      st.rateLimitRetryTimer = null;
+      log(`[reserved2] 用户直接唤醒接管，取消排队中的自主唤醒重试 ${key}（${reason}）`);
     }
     // Only a real new wake resets observation; skipped/busy candidates must
     // preserve the current turn's progress through its required wait window.
@@ -11215,8 +11233,10 @@ async function main() {
     st.preSleepWaitAccumMs = 0;
     cancelReplyCheckV2(key); // 本次唤醒已接管，清理仍在排队的回复检查
     const wakeTime = now;
-    st.wakeTimes.push(wakeTime);
-    if (st.wakeTimes.length > 200) st.wakeTimes = st.wakeTimes.slice(-200);
+    if (!directWake) {
+      st.wakeTimes.push(wakeTime);
+      if (st.wakeTimes.length > 200) st.wakeTimes = st.wakeTimes.slice(-200);
+    }
     // 无论提前唤醒还是超时唤醒，都清理有限潜水定时器与 sleepUntil，避免状态残留/重复唤醒
     const prevSleepUntil = st.wakeConfig.sleepUntil;
     const hadFiniteSleep = !st.wakeConfig.infinite && !!prevSleepUntil && Number.isFinite(Date.parse(prevSleepUntil));
@@ -11353,10 +11373,27 @@ async function main() {
     proactiveCheck: 20
   };
 
-  // 唤醒原因可能带子类型（如 keyword:小鲸鱼、speaker:昵称），取冒号前的基名计算优先级。
+  // 唤醒原因可能带子类型（如 keyword:小鲸鱼、speaker:昵称），取冒号前的基名。
+  function wakeReasonBaseV2(reason) {
+    return String(reason ?? '').split(':')[0];
+  }
+
   function wakePriorityV2(reason) {
-    const base = String(reason ?? '').split(':')[0];
-    return WAKE_PRIORITY[base] ?? 0;
+    return WAKE_PRIORITY[wakeReasonBaseV2(reason)] ?? 0;
+  }
+
+  // 用户直接触发的唤醒：这些是「有人找你」，不是机器人自己想说话。
+  // 它们不参与自主唤醒限频，也不写入 wakeTimes —— 否则回复检查/定时器会先把
+  // 每小时预算吃满，把真正的 @/私聊挤出窗口（生产日志里出现过 20 分钟一直
+  // 「唤醒频率超限」、复杂问题只能等下一个窗口）。限频仍约束 replyCheck /
+  // timeout / proactiveCheck / bootstrap / anyMessage / probability 这类自主
+  // 或广谱唤醒；admin 是控制台手动触发，按用户直接唤醒处理。
+  const DIRECT_WAKE_REASONS = new Set([
+    'private', 'atMention', 'question', 'speaker', 'nameMention', 'keyword', 'poke', 'admin'
+  ]);
+
+  function isDirectWakeReasonV2(reason) {
+    return DIRECT_WAKE_REASONS.has(wakeReasonBaseV2(reason));
   }
 
   // 与「未读消息」无关的唤醒原因（定时器/引导）。这些原因在会话繁忙时被暂存后，

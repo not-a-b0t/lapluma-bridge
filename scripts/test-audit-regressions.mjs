@@ -18,6 +18,9 @@
 //   R14 token 账本：被淘汰采样被新基线覆盖后不得重复计费
 //   R15 /api/send/* 失败路径的 st/now 越界（与 R2 同型，残留在这条旧发送工具真正走的端点）
 //   R16 reserved2 消息落库不得丢 kind/emojiId/summary/subType（表情 CDN 兜底与标签全靠它）
+//   R17 用户直接唤醒（@/私聊/提问/拍一拍）不得被自主唤醒限频卡住，也不占用预算
+//   R18 限频命中时 replyCheck 直接跳过，不再每 60s 占着重试定时器空转一小时
+//   R19 active（anyMessage）下被 @ 仍记成 atMention，不与广谱触发共用限频预算
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -432,6 +435,86 @@ await test('R16 appendSocialV2Message 保留 kind/emojiId/summary/subType', asyn
     assert.ok(dirty.length <= 60, `摘要必须限长（实得 ${dirty.length}）`);
     // 兜底地址仍然能从落库后的字段推出来（这是 fetchOneBotImage 的实际输入）。
     assert.match(String(h.emojiCdnCandidates(stored.media[0].emojiId)[0] ?? ''), /gxh\.vip\.qq\.com/, '落库字段应足以推出 CDN 兜底地址');
+  } finally { await h.close(); }
+});
+
+// ── R17. 用户直接唤醒不得被自主唤醒限频卡住，也不占用预算 ─────────────────────
+// 生产日志里一个活跃群连续 20 分钟「唤醒频率超限」：21 次 replyCheck 把
+// 每小时预算吃完，随后 6 次 atMention + 1 次 poke 全部被延后。用户直接找上来
+// 是产品核心，不能和自己的回复检查抢预算；wakeTimes 只记自主唤醒的时间点。
+await test('R17 预算已满时 @/私聊仍立即唤醒，且不写入自主唤醒预算', async () => {
+  const direct = await bridgeHarness({ config: { socialV2: { wake: { maxWakePerHour: 1, maxWakePerMinute: 1 } } } });
+  try {
+    direct.setMode('reserved2');
+    const st = direct.getSocialV2State('group:456');
+    st.wakeTimes = [Date.now()]; // 自主唤醒预算已满
+    const before = direct.calls.prompts.length;
+    // 先让一个自主 timeout 撞上限频，留下 60s 重试定时器。
+    await direct.sendWakePromptV2('group:456', 'timeout');
+    assert.equal(direct.calls.prompts.length, before, '自主唤醒限频时不得立刻投递');
+    assert.ok(st.rateLimitRetryTimer, 'timeout 必须保留延后重试');
+    // 用户直接 @ 到来：立即投递，并取消排队中的自主重试，避免补一刀。
+    await direct.sendWakePromptV2('group:456', 'atMention');
+    assert.equal(direct.calls.prompts.length, before + 1, '预算满时 @ 仍必须立即唤醒');
+    assert.equal(st.rateLimitRetryTimer, null, '用户直接唤醒应取消排队中的自主重试');
+  } finally { await direct.close(); }
+
+  const fresh = await bridgeHarness({ config: { socialV2: { wake: { maxWakePerHour: 1, maxWakePerMinute: 0 } } } });
+  try {
+    fresh.setMode('reserved2');
+    const st = fresh.getSocialV2State('private:123');
+    const before = fresh.calls.prompts.length;
+    await fresh.sendWakePromptV2('private:123', 'private');
+    assert.equal(fresh.calls.prompts.length, before + 1, '私聊唤醒必须立即投递');
+    assert.equal(st.wakeTimes.length, 0, '用户直接唤醒不写入 wakeTimes，不挤占自主唤醒预算');
+  } finally { await fresh.close(); }
+});
+
+// ── R18. 限频时 replyCheck 直接跳过，不再每小时空转重试 ───────────────────────
+// replyCheck 只是「补看一眼」：限频时继续每 60s 重试只会占着 rateLimitRetryTimer，
+// 一小时后再空跑一回合。新消息本身会重新触发唤醒，直接跳过是安全且省钱的。
+await test('R18 限频命中时 replyCheck 直接跳过，不安排 60s 重试', async () => {
+  const h = await bridgeHarness({ config: { socialV2: { wake: { maxWakePerHour: 1, maxWakePerMinute: 0 } } } });
+  try {
+    h.setMode('reserved2');
+    const st = h.getSocialV2State('group:456');
+    st.wakeTimes = [Date.now()];
+    const before = h.calls.prompts.length;
+    await h.sendWakePromptV2('group:456', 'replyCheck');
+    assert.equal(h.calls.prompts.length, before, '限频期间不得立刻投递 replyCheck');
+    assert.equal(st.rateLimitRetryTimer, null, 'replyCheck 限频时不应留下 60s 重试定时器');
+    assert.equal(st.wakeTimes.length, 1, 'replyCheck 被跳过时不得改动预算记录');
+  } finally { await h.close(); }
+});
+
+// ── R19. active 模式下具体触发优先于 anyMessage ───────────────────────────────
+// active 模式会打开 anyMessage（任何消息都唤醒）。如果先判 anyMessage，@ 也会被
+// 记成广谱触发，于是和「随便接一句」共用同一个低优先预算。具体触发必须先判，
+// 这样被 @ 仍然走 atMention（直接唤醒，不受自主限频）。
+await test('R19 active 模式下被 @ 记成 atMention，普通消息才是 anyMessage', async () => {
+  const h = await bridgeHarness();
+  try {
+    h.setMode('reserved2');
+    const st = h.getSocialV2State('group:456');
+    st.wakeConfig.triggers = { ...st.wakeConfig.triggers, anyMessage: true, atMention: true };
+    const mention = {
+      self_id: '999', user_id: '111',
+      message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: ' 在吗' } }]
+    };
+    assert.equal(
+      h.evaluateWakeTriggerV2('group:456', st, mention, 'group', '@羽毛笔 在吗', '在吗', false),
+      'atMention',
+      'active 模式下的明确 @ 必须仍记成 atMention'
+    );
+    const ordinary = {
+      self_id: '999', user_id: '111',
+      message: [{ type: 'text', data: { text: '今天好热' } }]
+    };
+    assert.equal(
+      h.evaluateWakeTriggerV2('group:456', st, ordinary, 'group', '今天好热', '今天好热', false),
+      'anyMessage',
+      '没有具体触发的普通消息仍记成 anyMessage'
+    );
   } finally { await h.close(); }
 });
 

@@ -656,6 +656,26 @@ function normalizeIdList(value) {
   return value.map((v) => String(v).trim()).filter((v) => /^\d+$/.test(v));
 }
 
+// 唤醒关键词只应指向机器人本人。DeepSeek 时代的历史别名（角色卡已改成「羽毛笔」）
+// 会把「聊模型/AI 话题」误判成「叫机器人」：群里说“deepseek 真强”“AI 好用吗”
+// 都会把它唤醒。这里集中维护必须剔除的旧别名；加载旧配置、旧会话状态和
+// 新增唤醒条件时都过一遍，保证升级后无需手工清理 social-v2.json。
+const LEGACY_SELF_ALIAS_KEYWORDS = new Set([
+  'deepseek', 'deepseek v3', 'deepseek r1', '小鲸鱼', '鲸鱼', '大肥鱼',
+  '深度求索', 'ds', 'd老师', 'd指导', 'd师傅', 'ai'
+]);
+function stripLegacyWakeKeywords(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const raw of value) {
+    const text = String(raw ?? '').trim();
+    if (!text) continue;
+    if (LEGACY_SELF_ALIAS_KEYWORDS.has(text.toLowerCase())) continue;
+    if (!out.includes(text)) out.push(text);
+  }
+  return out;
+}
+
 // ── 配置 ────────────────────────────────────────────────────────────────────
 function loadConfig() {
   const p = path.join(ROOT, 'config.json');
@@ -745,7 +765,8 @@ function loadConfig() {
       surrenderProbability: 0,        // 已弃用：桥接不再直接生成退让短句（避免割裂），保留字段兼容旧配置
       // 摘要与展示
       maxReplyChars: 500,             // 单条 QQ 消息安全长度上限（防 AI 出 bug；分句交给 AI 用空格控制）
-      mustReplyKeywords: ['deepseek', '小鲸鱼', '大肥鱼', '鲸鱼', 'd指导', '在吗'],
+      // 只保留真正指向机器人的称呼；DeepSeek 时代的别名已废弃，见 stripLegacyWakeKeywords。
+      mustReplyKeywords: ['羽毛笔', '在吗'],
       // 真人式多消息分条发送：按空格分句，AI 用空格表示“这里要分成下一条”
       burstEnabled: true,             // 总开关：是否允许按空格拆成多条 QQ 消息
       burstIntervalMinMs: 1000,       // 条间随机间隔下限（毫秒）
@@ -799,7 +820,9 @@ function loadConfig() {
         recommendedSleepMinMs: 300000,
         recommendedSleepMaxMs: 7200000,
         recommendedProbability: 0.05,
-        recommendedKeywords: ['小鲸鱼', 'DeepSeek', 'deepseek', 'DS', 'D老师', 'd老师', 'D指导', 'd指导', 'D师傅', 'd师傅', '深度求索', '大肥鱼', '鲸鱼', 'DeepSeek V3', 'DeepSeek R1', 'R1'],
+        // 只推荐会指向机器人本人的关键词。@/QQ 昵称已由 atMention/nameMention 覆盖，
+        // 不把模型名、AI 话题词写成唤醒词，避免群聊聊到 DeepSeek 时被反复唤醒。
+        recommendedKeywords: ['羽毛笔'],
         recommendedAtMention: true,
         recommendedNameMention: true,
         recommendedQuestion: true,
@@ -982,6 +1005,11 @@ function loadConfig() {
       ? Math.min(8000, Math.max(100, Math.round(raw)))
       : 2000;
   }
+
+  // 旧 config.json / 控制台保存过 DeepSeek 别名（见 stripLegacyWakeKeywords）：
+  // 在内存配置里剔除，控制台不再把这些词写回；旧会话状态在 loadSocialV2State 里单独过滤。
+  cfg.social.mustReplyKeywords = stripLegacyWakeKeywords(cfg.social.mustReplyKeywords);
+  cfg.socialV2.wake.recommendedKeywords = stripLegacyWakeKeywords(cfg.socialV2.wake.recommendedKeywords);
 
   // DSH 0.1.7 起 launch token 是**每进程现生成的 32 字节随机数，只存在内存里**，
   // 不落盘、不可推导；只有启动器把 `dsh web` 的 stdout 重定向到文件时才能从日志读到。
@@ -4634,7 +4662,7 @@ async function main() {
               [merged[minK], merged[maxK]] = [merged[maxK], merged[minK]];
             }
           }
-          if (Array.isArray(body.mustReplyKeywords)) merged.mustReplyKeywords = body.mustReplyKeywords.map(String);
+          if (Array.isArray(body.mustReplyKeywords)) merged.mustReplyKeywords = stripLegacyWakeKeywords(body.mustReplyKeywords);
           file.social = merged;
           atomicWriteJson(configFile, file);
           cfg.social = { ...cfg.social, ...merged };
@@ -4775,7 +4803,10 @@ async function main() {
             if (merged.wake.recommendedDefaultInfinite !== undefined) merged.wake.recommendedDefaultInfinite = merged.wake.recommendedDefaultInfinite === true;
             if (merged.wake.recommendedPoke !== undefined) merged.wake.recommendedPoke = merged.wake.recommendedPoke === true;
             if (merged.wake.recommendedKeywords !== undefined) {
-              merged.wake.recommendedKeywords = (Array.isArray(merged.wake.recommendedKeywords) ? merged.wake.recommendedKeywords : String(merged.wake.recommendedKeywords).split(/[,，\s]+/)).map(String).filter(Boolean);
+              const rawKeywords = Array.isArray(merged.wake.recommendedKeywords)
+                ? merged.wake.recommendedKeywords
+                : String(merged.wake.recommendedKeywords).split(/[,，\s]+/);
+              merged.wake.recommendedKeywords = stripLegacyWakeKeywords(rawKeywords.map(String).filter(Boolean));
             }
             if (merged.wake.defaultMode !== 'active') merged.wake.defaultMode = 'diving';
             if (merged.wake.recommendedHint !== undefined) merged.wake.recommendedHint = String(merged.wake.recommendedHint ?? '');
@@ -5170,11 +5201,11 @@ async function main() {
             return fallback;
           };
           const rawKeywords = inputTriggers.keywords;
-          const nextKeywords = rawKeywords !== undefined
+          const nextKeywords = stripLegacyWakeKeywords(rawKeywords !== undefined
             ? (Array.isArray(rawKeywords)
                 ? rawKeywords.map((k) => String(k ?? '').trim()).filter(Boolean).slice(0, 50).map((k) => k.slice(0, 100))
                 : [])
-            : (Array.isArray(current.triggers.keywords) ? current.triggers.keywords.slice(0, 50).map((k) => String(k).slice(0, 100)) : []);
+            : (Array.isArray(current.triggers.keywords) ? current.triggers.keywords.slice(0, 50).map((k) => String(k).slice(0, 100)) : []));
           const next = {
             ...current,
             mode: input.mode === 'active' ? 'active' : input.mode === 'diving' ? 'diving' : current.mode,
@@ -9102,7 +9133,9 @@ async function main() {
     const fb = fallback && typeof fallback === 'object' ? fallback : {};
     for (const name of WAKE_TRIGGER_KEYS) {
       const value = Object.prototype.hasOwnProperty.call(src, name) ? src[name] : fb[name];
-      if (value !== undefined) out[name] = value;
+      if (value === undefined) continue;
+      // 关键词在写入与加载两侧都过滤旧别名，旧 social-v2.json 升级后无需人工清理。
+      out[name] = name === 'keywords' ? stripLegacyWakeKeywords(value) : value;
     }
     return out;
   }
@@ -9126,7 +9159,7 @@ async function main() {
         atMention: w.recommendedAtMention !== false,
         nameMention: w.recommendedNameMention !== false,
         speakerIds: [],
-        keywords: Array.isArray(w.recommendedKeywords) ? w.recommendedKeywords.map(String) : [],
+        keywords: stripLegacyWakeKeywords(w.recommendedKeywords),
         question: w.recommendedQuestion !== false,
         poke: w.recommendedPoke !== false,
         anyMessage: defaultMode === 'active',
@@ -9779,13 +9812,12 @@ async function main() {
     return false;
   }
 
-  // 是否"直接针对 AI"的提问/挑战：提到 AI 相关词且带疑问/比较，或对"你"开火，或追问催促
+  // 是否"直接针对 AI"的提问/挑战：只看第二人称、指名和追问。
+  // 旧实现把「提到 deepseek/AI/大肥鱼 等词 + 问号」也当成叫它，于是群里聊
+  // “DeepSeek 真强吗”“这个 AI 好用吗”会触发付费唤醒；那些是话题，不是对它的称呼。
+  // @ 和昵称已经由 atMention/nameMention 负责，这里不再按 AI 话题词命中。
   function isDirectedAtAi(textContent) {
     const lower = String(textContent ?? '').toLowerCase();
-    const aiMention = /deepseek|claude|chatgpt|gpt|大肥鱼|小鲸鱼|鲸鱼|d指导|d老师|d师傅|深度求索|\bds\b|ai|人工智障|机器人|模型/.test(lower);
-    const challenge = /强|弱|行不行|能不能|会不会|是不是|一半|水平|垃圾|废物|白嫖|菜|不如|厉害|赢|输|比.*强|比.*弱/.test(lower);
-    const question = /[?？吗呢吧]|怎么|为什么|哪|谁/.test(lower);
-    if (aiMention && (question || challenge)) return true;
     // "你/您" + 疑问/比较/挑战（放宽，避免漏掉"你有claude一半强吗"这类直接问）
     if (/(你|您).{0,10}(吗|呢|？|\?|怎么|是不是|能不能|行不行|有没有|有|没有|比|不如|强|弱|一半|厉害|垃圾|菜|赢|输)/.test(lower)) return true;
     if (/^(你|您)(是不是|行不行|能不能|会不会|觉得|有|没有)/.test(lower)) return true;

@@ -21,6 +21,8 @@
 //   R17 用户直接唤醒（@/私聊/提问/拍一拍）不得被自主唤醒限频卡住，也不占用预算
 //   R18 限频命中时 replyCheck 直接跳过，不再每 60s 占着重试定时器空转一小时
 //   R19 active（anyMessage）下被 @ 仍记成 atMention，不与广谱触发共用限频预算
+//   R20 旧 DeepSeek/AI 别名只算话题，不得再触发唤醒；第二人称提问仍生效
+//   R21 已持久化的 social-v2.json 旧关键词在加载时自动清掉
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -514,6 +516,89 @@ await test('R19 active 模式下被 @ 记成 atMention，普通消息才是 anyM
       h.evaluateWakeTriggerV2('group:456', st, ordinary, 'group', '今天好热', '今天好热', false),
       'anyMessage',
       '没有具体触发的普通消息仍记成 anyMessage'
+    );
+  } finally { await h.close(); }
+});
+
+// ── R20. 旧 DeepSeek 别名不得再触发唤醒 ─────────────────────────────────────
+// 生产问题：群里聊 “deepseek 真强吗 / 这个 AI 真好用吗 / 大肥鱼在吗” 时机器人被
+// 唤醒去接话题。这些是模型/AI 话题词，不是对机器人的称呼；只有 @、QQ 昵称或
+// 第二人称提问才算“有人找它”。旧 config/social-v2.json 里可能还存着这些词，
+// 加载时要过滤掉，不能要求操作者手工清理状态文件。
+await test('R20 旧 DeepSeek 别名不再唤醒，第二人称提问仍能唤醒', async () => {
+  const h = await bridgeHarness({ config: {
+    social: { mustReplyKeywords: ['deepseek', '大肥鱼', '羽毛笔', '在吗'] },
+    socialV2: { wake: { recommendedKeywords: ['小鲸鱼', 'DeepSeek', 'deepseek', '大肥鱼', 'AI', '羽毛笔'] } }
+  } });
+  try {
+    h.setSelfIdentity('羽毛笔', '999');
+    // 配置/状态对象来自 VM realm，跨 realm 的 Array 用 deepEqual 会因原型不同失败，按内容比较。
+    assert.equal(Array.from(h.cfg.social.mustReplyKeywords).join(','), '羽毛笔,在吗', 'v1 必回关键词里的旧别名应被过滤');
+    const st = h.getSocialV2State('group:456');
+    assert.equal(Array.from(st.wakeConfig.triggers.keywords).join(','), '羽毛笔', '推荐关键词里的旧别名应被过滤');
+
+    const event = (text) => ({ self_id: '999', user_id: '111', message: [{ type: 'text', data: { text } }] });
+    for (const text of ['deepseek 真强吗', '这个 AI 真好用吗', '大肥鱼在吗', '小鲸鱼是不是模型']) {
+      assert.equal(
+        h.evaluateWakeTriggerV2('group:456', st, event(text), 'group', text, text, false),
+        null,
+        `聊到“${text}”属于话题，不应唤醒机器人`
+      );
+    }
+    assert.equal(
+      h.evaluateWakeTriggerV2('group:456', st, event('你觉得AI会取代人类吗'), 'group', '你觉得AI会取代人类吗', '你觉得AI会取代人类吗', false),
+      'question',
+      '明确第二人称提问仍应触发提问唤醒'
+    );
+    assert.equal(
+      h.evaluateWakeTriggerV2('group:456', st, event('羽毛笔在吗'), 'group', '羽毛笔在吗', '羽毛笔在吗', false),
+      'nameMention',
+      '叫出机器人名字仍应唤醒'
+    );
+  } finally { await h.close(); }
+});
+
+// ── R21. 已持久化的旧关键词在加载时清掉 ──────────────────────────────────────
+// 现网 9 个会话的 social-v2.json 都存着旧别名；只改默认值不够，重启加载时必须
+// 自动清理，否则操作者还得手工编辑状态文件。
+await test('R21 旧 social-v2.json 的旧别名在加载时清掉', async () => {
+  const h = await bridgeHarness({ files: {
+    'state/social-v2.json': {
+      paused: false,
+      conversations: {
+        'group:456': {
+          wakeConfig: {
+            mode: 'diving',
+            infinite: true,
+            sleepUntil: null,
+            triggers: {
+              atMention: true,
+              nameMention: true,
+              speakerIds: [],
+              keywords: ['deepseek', '大肥鱼', '小鲸鱼', '羽毛笔'],
+              question: true,
+              poke: true,
+              anyMessage: false,
+              probability: 0.05
+            },
+            confirmedBy: 'set_wake_config'
+          },
+          recentMessages: [],
+          unread: [],
+          agentToken: 'fixture-agent-token'
+        }
+      }
+    }
+  } });
+  try {
+    h.setSelfIdentity('羽毛笔', '999');
+    const st = h.getSocialV2State('group:456');
+    assert.equal(Array.from(st.wakeConfig.triggers.keywords).join(','), '羽毛笔', '旧状态文件里的别名应在加载时被清掉');
+    const event = { self_id: '999', user_id: '111', message: [{ type: 'text', data: { text: 'deepseek 真强吗' } }] };
+    assert.equal(
+      h.evaluateWakeTriggerV2('group:456', st, event, 'group', 'deepseek 真强吗', 'deepseek 真强吗', false),
+      null,
+      '加载旧状态后也不能再被 deepseek 唤醒'
     );
   } finally { await h.close(); }
 });

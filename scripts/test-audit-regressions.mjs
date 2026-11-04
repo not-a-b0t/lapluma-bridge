@@ -22,6 +22,7 @@
 //   R18 限频命中时 replyCheck 直接跳过，不再每 60s 占着重试定时器空转一小时
 //   R19 active（anyMessage）下被 @ 仍记成 atMention，不与广谱触发共用限频预算
 //   R20 旧 DeepSeek/AI 别名只算话题，不得再触发唤醒；第二人称提问仍生效
+//   R21 已持久化的 social-v2.json 旧关键词在加载时自动清掉
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -553,6 +554,51 @@ await test('R20 旧 DeepSeek 别名不再唤醒，第二人称提问仍能唤醒
       h.evaluateWakeTriggerV2('group:456', st, event('羽毛笔在吗'), 'group', '羽毛笔在吗', '羽毛笔在吗', false),
       'nameMention',
       '叫出机器人名字仍应唤醒'
+    );
+  } finally { await h.close(); }
+});
+
+// ── R21. 已持久化的旧关键词在加载时清掉 ──────────────────────────────────────
+// 现网 9 个会话的 social-v2.json 都存着旧别名；只改默认值不够，重启加载时必须
+// 自动清理，否则操作者还得手工编辑状态文件。
+await test('R21 旧 social-v2.json 的旧别名在加载时清掉', async () => {
+  const h = await bridgeHarness({ files: {
+    'state/social-v2.json': {
+      paused: false,
+      conversations: {
+        'group:456': {
+          wakeConfig: {
+            mode: 'diving',
+            infinite: true,
+            sleepUntil: null,
+            triggers: {
+              atMention: true,
+              nameMention: true,
+              speakerIds: [],
+              keywords: ['deepseek', '大肥鱼', '小鲸鱼', '羽毛笔'],
+              question: true,
+              poke: true,
+              anyMessage: false,
+              probability: 0.05
+            },
+            confirmedBy: 'set_wake_config'
+          },
+          recentMessages: [],
+          unread: [],
+          agentToken: 'fixture-agent-token'
+        }
+      }
+    }
+  } });
+  try {
+    h.setSelfIdentity('羽毛笔', '999');
+    const st = h.getSocialV2State('group:456');
+    assert.equal(Array.from(st.wakeConfig.triggers.keywords).join(','), '羽毛笔', '旧状态文件里的别名应在加载时被清掉');
+    const event = { self_id: '999', user_id: '111', message: [{ type: 'text', data: { text: 'deepseek 真强吗' } }] };
+    assert.equal(
+      h.evaluateWakeTriggerV2('group:456', st, event, 'group', 'deepseek 真强吗', 'deepseek 真强吗', false),
+      null,
+      '加载旧状态后也不能再被 deepseek 唤醒'
     );
   } finally { await h.close(); }
 });

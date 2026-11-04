@@ -11738,11 +11738,31 @@ async function main() {
   }
 
   /**
+   * 繁忙期间暂存的「有人找你」唤醒，是否还没得到任何回应。
+   *
+   * 只看 unread 会误判：处理繁忙暂存的回合可能已经调过 qq_mark_read / 关闭等待把
+   * 未读清空，而那条 @ 是回合开始之后才到的，模型根本没看到。此时若机器人之后
+   * 没有再发过言，就必须补发，否则就是静默丢回复。比较消息时间与 lastAiReplyAt；
+   * 找不到消息（已被 recentMessages 淘汰）或时间时返回 false，维持原来的 unread
+   * 判定；定时器类唤醒不参与。
+   */
+  function directWakeUnansweredV2(st, item) {
+    if (!isDirectWakeReasonV2(item?.reason)) return false;
+    const seq = Number(item?.seq) || 0;
+    if (!seq || !Array.isArray(st?.recentMessages)) return false;
+    const msg = st.recentMessages.find((m) => m && Number(m.seq) === seq);
+    const at = Number(msg?.time) || 0;
+    if (!at) return false;
+    return (Number(st.lastAiReplyAt) || 0) <= at;
+  }
+
+  /**
    * 回合结束后补发「繁忙期间暂存」的唤醒原因。
    *
    * 两类原因必须分开处理：
    *   · 消息类（@/关键词/提问/私聊/拍一拍…）只有在那条消息还没被本回合处理掉时才补发
-   *     （unread 里还能找到它的 seq）；
+   *     （unread 里还能找到它的 seq）；直接唤醒再看一眼机器人之后有没有真正发过言，
+   *     避免回合先标读、后到的 @ 被误判成已处理；
    *   · 定时器类（timeout/replyCheck/proactiveCheck/bootstrap/admin）与未读水位无关：
    *     那一轮很可能已经把未读全部标读，用 unread 判断会让「到点唤醒」被静默吞掉 ——
    *     timeout 时 sleepTimer 已被清空，结果是会话停在「sleepUntil 已过期、无任何定时器」。
@@ -11750,32 +11770,40 @@ async function main() {
   function replayPendingWakeReasonsV2(key) {
     const st = getSocialV2State(key);
     if (!Array.isArray(st.pendingWakeReasons) || !st.pendingWakeReasons.length) return null;
-    const item = st.pendingWakeReasons.shift();
-    if (!item || typeof item !== 'object') return null;
-    if (isTimerWakeReason(item.reason)) {
-      if (item.reason === 'timeout') {
-        log(`[reserved2] ${key} 补收繁忙期间到期的潜水定时器`);
-        setupSleepTimerV2(key);
-      } else if (item.reason === 'replyCheck') {
-        log(`[reserved2] ${key} 补排繁忙期间的回复检查`);
-        scheduleReplyCheckV2(key);
-      } else if (item.reason === 'proactiveCheck') {
-        // 主动机会有周期性重排，错过一次可接受（也不该在回合结束时立刻补一刀）。
-        log(`[reserved2] ${key} 繁忙期间的主动机会已过期，跳过补发`);
-      } else {
-        log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}`);
-        scheduleWakeV2(key, item.reason);
+    let skipped = null;
+    // 队头可能压着「已经被上一回合处理过」的旧唤醒。旧实现只检查队头就返回：
+    // 一条过期消息会把后面真正没人答的 @/私聊永远挡在队里（回合结束后不会再有
+    // 下一次 replay），QQ 上表现为「它不理我」。这里逐个丢掉已处理的旧项，直到
+    // 找到还需要补发的那一条。
+    while (st.pendingWakeReasons.length) {
+      const item = st.pendingWakeReasons.shift();
+      if (!item || typeof item !== 'object') continue;
+      if (isTimerWakeReason(item.reason)) {
+        if (item.reason === 'timeout') {
+          log(`[reserved2] ${key} 补收繁忙期间到期的潜水定时器`);
+          setupSleepTimerV2(key);
+        } else if (item.reason === 'replyCheck') {
+          log(`[reserved2] ${key} 补排繁忙期间的回复检查`);
+          scheduleReplyCheckV2(key);
+        } else if (item.reason === 'proactiveCheck') {
+          // 主动机会有周期性重排，错过一次可接受（也不该在回合结束时立刻补一刀）。
+          log(`[reserved2] ${key} 繁忙期间的主动机会已过期，跳过补发`);
+        } else {
+          log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}`);
+          scheduleWakeV2(key, item.reason);
+        }
+        return { reason: item.reason, action: 'timer' };
       }
-      return { reason: item.reason, action: 'timer' };
+      const stillRelevant = Array.isArray(st.unread) && st.unread.some((m) => m && Number(m.seq) >= Number(item.seq));
+      if (stillRelevant || directWakeUnansweredV2(st, item)) {
+        log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}@seq${item.seq}`);
+        scheduleWakeV2(key, item.reason);
+        return { reason: item.reason, action: 'replayed' };
+      }
+      log(`[reserved2] ${key} 繁忙期间唤醒 ${item.reason}@seq${item.seq} 已被当前回合处理，跳过补发`);
+      skipped = { reason: item.reason, action: 'skipped' };
     }
-    const stillRelevant = Array.isArray(st.unread) && st.unread.some((m) => m && Number(m.seq) >= Number(item.seq));
-    if (stillRelevant) {
-      log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}@seq${item.seq}`);
-      scheduleWakeV2(key, item.reason);
-      return { reason: item.reason, action: 'replayed' };
-    }
-    log(`[reserved2] ${key} 繁忙期间唤醒 ${item.reason}@seq${item.seq} 已被当前回合处理，跳过补发`);
-    return { reason: item.reason, action: 'skipped' };
+    return skipped;
   }
 
   function setupSleepTimerV2(key) {

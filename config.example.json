@@ -140,6 +140,7 @@
       "stickerNote": true,
       "collectSticker": true,
       "getSelfImage": true,
+      "sendSvg": true,
       "sendVoice": false
     },
     "wake": {
@@ -231,6 +232,9 @@
       "loudness": "normal",
       "ffmpegPath": "",
       "autoReadback": true
+    },
+    "svg": {
+      "ffmpegPath": ""
     },
     "proactive": {
       "enabled": true,

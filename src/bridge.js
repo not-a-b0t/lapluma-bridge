@@ -28,6 +28,7 @@ import { AUDIO_EXTS, cleanupTemp, describeAudio, formatBytes, formatDuration, in
 // 歌单的唯一事实来源是语音库目录：扫目录得到「能唱的歌」，发布脚本按同一规范入库。
 import { findLibrarySong, listLibrarySongTitles } from './song-library.js';
 import { discoverSnowLumaConnection, persistSnowLumaEndpoint, persistToken } from './snowluma-conn.js';
+import { SVG_MOTIONS, renderSvgPng, renderSvgVideo } from './svg-render.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { extractForwardIds, forwardIdFromData, sanitizeForwardId, formatForwardResponse } from './forward.js';
 import { normalizeUsage, resolvePriceTable } from './model-prices.js';
@@ -2168,6 +2169,126 @@ async function main() {
     stickerEntries = updated.entries;
     saveStickerStoreSafe();
     return { entry: updated.entry, messageId: data?.message_id ?? null };
+  }
+
+  /**
+   * 发送桥接**自己生成**的媒体（SVG 渲染出的图片 / 视频）。
+   *
+   * 与文本/表情共用 sendChain：保证「先说话、再补图/视频」的真人顺序不被并发工具
+   * 调用打乱。QQ 客户端把视频当独立消息（SnowLuma 的 assertVideoSendPolicy 也拒绝
+   * 视频与其它段混在一条里），所以视频只能单独发；图片允许和一句说明同气泡。
+   */
+  async function sendLocalMediaV2(key, buffer, { kind = 'image', mime = 'image/png', caption = '', timeoutMs = 120000 } = {}) {
+    const assertSendAllowed = captureSendGuard(key);
+    if (!Buffer.isBuffer(buffer) || !buffer.length) throw new Error('媒体内容为空');
+    const [kindName, id] = key.split(':');
+    const segments = [];
+    if (kind === 'image') {
+      segments.push({ type: 'image', data: { file: 'base64://' + buffer.toString('base64'), summary: '[图片]' } });
+      const text = String(caption ?? '').trim();
+      if (text) segments.push({ type: 'text', data: { text: truncateText(text, 200) } });
+    } else if (kind === 'video') {
+      segments.push({ type: 'video', data: { file: 'base64://' + buffer.toString('base64') } });
+    } else {
+      throw new Error(`不支持的媒体类型：${kind}`);
+    }
+    const action = kindName === 'private' ? 'send_private_msg' : 'send_group_msg';
+    const params = kindName === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+    const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+    let sendResolve;
+    let sendReject;
+    const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
+    sendChain = sendChain.then(async () => {
+      try {
+        // 与图片/表情一样给一点“人味”停顿；视频上传可能较慢，超时单独放宽。
+        await sleep(randInt(400, 1200));
+        assertSendAllowed();
+        const res = await fetch(`${httpUrl}/${action}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(cfg.snowluma?.accessToken ? { authorization: `Bearer ${cfg.snowluma.accessToken}` } : {})
+          },
+          body: JSON.stringify(params),
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || body.status !== 'ok' || body.retcode !== 0) {
+          const hint = res.status === 426 ? '（HTTP 426：snowluma.httpUrl 可能指向了 WebSocket 端口，请检查 config.json 的 snowluma.httpUrl 是否为 OneBot HTTP API 地址）' : '';
+          throw new Error(`OneBot ${action} 失败: ${body.wording || body.retcode || res.status}${hint}`);
+        }
+        sendResolve(body.data);
+      } catch (error) {
+        sendReject(error);
+      }
+    });
+    const data = await sendResult;
+    return { mime, messageId: data?.message_id ?? null };
+  }
+
+  /**
+   * SVG → 图片/视频，直接发到会话。
+   *
+   * 渲染全部在桥接进程里、也就是**服务器上**完成（见 svg-render.js）：不依赖操作者
+   * 的电脑，关机/断网后 QQ 这边照样能画。工具本身只拿到会话 key 与 SVG 源码，
+   * 不能指定任意本地文件，渲染产物发完即删。
+   */
+  async function sendSvgV2(key, params = {}) {
+    const kind = params.kind === 'video' ? 'video' : 'image';
+    if (kind === 'image') {
+      const rendered = await renderSvgPng(params.svg, {
+        label: 'svg',
+        width: params.width,
+        height: params.height,
+        background: params.background
+      });
+      const sent = await sendLocalMediaV2(key, rendered.png, {
+        kind: 'image',
+        mime: 'image/png',
+        caption: params.caption
+      });
+      return {
+        kind,
+        width: rendered.width,
+        height: rendered.height,
+        bytes: rendered.png.length,
+        captionSent: !!String(params.caption ?? '').trim(),
+        messageId: sent.messageId
+      };
+    }
+    const video = await renderSvgVideo({
+      svg: typeof params.svg === 'string' && params.svg.trim() ? params.svg : null,
+      frames: Array.isArray(params.frames) && params.frames.length ? params.frames : null,
+      motion: params.motion,
+      seconds: params.seconds,
+      fps: params.fps,
+      width: params.width,
+      height: params.height,
+      background: params.background,
+      ffmpegPath: cfg.socialV2?.svg?.ffmpegPath || cfg.socialV2?.voice?.ffmpegPath || null
+    });
+    try {
+      const buffer = fs.readFileSync(video.path);
+      const sent = await sendLocalMediaV2(key, buffer, {
+        kind: 'video',
+        mime: 'video/mp4',
+        timeoutMs: 180000
+      });
+      return {
+        kind,
+        width: video.width,
+        height: video.height,
+        seconds: video.seconds,
+        fps: video.fps,
+        frames: video.frames,
+        motion: video.motion,
+        bytes: video.bytes,
+        captionSent: false,
+        messageId: sent.messageId
+      };
+    } finally {
+      video.cleanup();
+    }
   }
 
   // 更新本地 AI 认知（含义/标签/用法）。
@@ -4894,6 +5015,7 @@ async function main() {
             stickerNote: 'qq_sticker_note',
             collectSticker: 'qq_collect_sticker',
             getSelfImage: 'qq_get_self_image',
+            sendSvg: 'qq_svg',
             sendVoice: 'qq_send_voice / qq_list_voices'
           };
           const tools = cfg.socialV2?.tools ?? {};
@@ -6055,6 +6177,96 @@ async function main() {
             saveSocialV2State();
             log(`[sticker] 工具发送表情失败 ${key}: ${error?.message ?? error}`);
             sendJson({ ok: false, error: `发送表情失败：${error?.message ?? error}` }, 500);
+          }
+          return;
+        }
+        // SVG 画图 / 做视频（触发词「画张图」「做个视频」）。
+        // 渲染在桥接进程（服务器）里完成；模型只给 SVG 源码，不能指定本地文件。
+        if (req.method === 'POST' && url.pathname === '/api/socialV2/svg') {
+          const body = await readBody();
+          const key = String(body.key ?? '').trim();
+          const kind = body.kind === 'video' ? 'video' : 'image';
+          const svg = typeof body.svg === 'string' ? body.svg : '';
+          const frames = Array.isArray(body.frames) ? body.frames : null;
+          const caption = String(body.caption ?? '').trim();
+          const motion = String(body.motion ?? '').trim().toLowerCase();
+          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+          if (kind === 'image' && !svg.trim()) { sendJson({ ok: false, error: 'kind=image 需要 svg（完整 SVG 源码）' }, 400); return; }
+          if (kind === 'video' && !svg.trim() && !(frames && frames.length >= 2)) {
+            sendJson({ ok: false, error: 'kind=video 需要 svg（单张 + 运镜）或 frames（至少 2 帧 SVG）' }, 400);
+            return;
+          }
+          if (frames && (frames.length > 60 || frames.some((item) => typeof item !== 'string' || !item.trim()))) {
+            sendJson({ ok: false, error: 'frames 必须是 2~60 个 SVG 字符串' }, 400);
+            return;
+          }
+          if (motion && !SVG_MOTIONS.includes(motion)) {
+            sendJson({ ok: false, error: `motion 只能是：${SVG_MOTIONS.join(' / ')}` }, 400);
+            return;
+          }
+          if (caption.length > 200) { sendJson({ ok: false, error: 'caption 最多 200 字' }, 400); return; }
+          // 说明文字也会发到 QQ，和普通文本走同一套出站审计。
+          if (caption && shouldAuditKey(key) && SENSITIVE_RE.test(caption)) {
+            sendJson({ ok: false, error: '说明文字疑似包含本机路径/凭据，已拦截' }, 400);
+            return;
+          }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2ToolEnabled('sendSvg')) { sendJson({ ok: false, error: '工具未启用：qq_svg' }, 403); return; }
+          if (currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return; }
+          if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return; }
+          const keyMatch = /^(group|private):(\d+)$/.exec(key);
+          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
+          const targetKind = keyMatch[1];
+          const targetId = Number(keyMatch[2]);
+          if (!Number.isFinite(targetId) || targetId <= 0 || !modeAllowed(key, targetKind, targetId, cfg, currentMode)) {
+            sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
+            return;
+          }
+          if (shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return; }
+          const sendCfg = cfg.socialV2?.send ?? {};
+          const now = Date.now();
+          try {
+            const st = getSocialV2State(key);
+            const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
+            const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
+            const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
+            const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
+            if ((maxPerMinute > 0 && recentMinute + 1 > maxPerMinute) || (maxPerHour > 0 && recentHour + 1 > maxPerHour)) {
+              sendJson({ ok: false, error: '发送频率超限，请稍后再试' }, 429);
+              return;
+            }
+            st.sendTimes.push(now);
+            if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+            const result = await sendSvgV2(key, {
+              kind, svg, frames, caption, motion,
+              seconds: body.seconds,
+              fps: body.fps,
+              width: body.width,
+              height: body.height,
+              background: body.background
+            });
+            const label = kind === 'video'
+              ? `[视频:SVG ${result.frames ? `${result.frames}帧` : (result.motion || '静态')} ${result.seconds}s]`
+              : '[图片:SVG]';
+            recordSentMessagesV2(key, [label]);
+            const st2 = getSocialV2State(key);
+            st2.lastAiReplyAt = now;
+            st2.lastActionAt = now;
+            st2.wakeConfig.noActionCount = 0;
+            saveSocialV2State();
+            scheduleReplyCheckV2(key);
+            log(`[svg] 工具发送${kind === 'video' ? '视频' : '图片'} ${key}: ${result.width}x${result.height} ${result.bytes}B${result.seconds ? ` ${result.seconds}s` : ''}`);
+            appendActivity(`${key} [svg] 工具发送${kind === 'video' ? '视频' : '图片'}（${result.width}x${result.height}）`);
+            sendJson({ ok: true, key, ...result });
+          } catch (error) {
+            const st = getSocialV2State(key);
+            const idx = st.sendTimes.indexOf(now);
+            if (idx >= 0) st.sendTimes.splice(idx, 1);
+            if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+            saveSocialV2State();
+            log(`[svg] 工具发送失败 ${key}: ${error?.message ?? error}`);
+            sendJson({ ok: false, error: `SVG 渲染/发送失败：${error?.message ?? error}` }, 500);
           }
           return;
         }

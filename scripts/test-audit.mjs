@@ -37,6 +37,8 @@ const tests = [
   'test-voice.mjs',
   // 歌单 = 语音库扫描（规范名「羽毛笔-翻唱-」+ 历史「羽毛笔-RVC-」、实际文件路径、发布入库原子写）
   'test-voice-songs.mjs',
+  // SVG 画图 / 做视频（qq_svg）：SVG 安全校验 + resvg 真渲染 + ffmpeg 视频 + 桥接路由
+  'test-svg-render.mjs',
   // 音量：参数校验 + 真的调用 ffmpeg 调音量 + 自算 RMS 验证增益
   'test-voice-volume.mjs',
   // 边界：并发/异常输入/上传限额/越权（纯函数段 + 可选的 live 段）

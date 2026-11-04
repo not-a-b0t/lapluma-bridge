@@ -12005,7 +12005,9 @@ async function main() {
     // 管理命令：仅管理员（ownerQQ）可用，且由桥接直接执行（硬性，不经过模型）
     if (plainContent.startsWith('/')) {
       if (!isOwner) {
-        await sendToQQ(key, '管理命令仅管理员可用。');
+        // 静默丢弃，不回复。以前会回一句「管理命令仅管理员可用。」：群友随手一个 /
+        // 就能让羽毛笔在群里说系统话，也等于告诉所有人这里藏着管理命令。
+        appendActivity(`${key} 群友 ${event.user_id} 发送管理命令（已忽略）：${plainContent.slice(0, 80)}`);
         return;
       }
       if (plainContent === '/reset' || plainContent === '/new') {

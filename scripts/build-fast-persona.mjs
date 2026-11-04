@@ -15,7 +15,7 @@ const roleFile = path.join(ROOT, 'roles', `${roleName}.md`)
 const outFile = path.join(ROOT, 'fast-persona.md')
 
 // 只取和「当场说话」有关的几节；示例/亲密关系/语音这些快速通道用不上。
-const KEEP = ['你是谁', '性格内核', '说话方式', '禁止', '关系阶段']
+const KEEP = ['你是谁', '性格内核', '说话方式', '禁止', '关系阶段', '你对自己']
 
 const text = fs.readFileSync(roleFile, 'utf8').replace(/\r\n?/g, '\n')
 const sections = []
@@ -32,6 +32,7 @@ const header = [
   '',
   '> 这条通道没有工具、没有历史上下文：你只看到最近几条消息，然后回一两句。',
   '> 语气、用词、长度全部以下面的角色设定为准；不要因为看不到上下文就说自己记不清。',
+  '> 被问到自己（名字、长相、身体、习惯、喜好）就像人一样直接答，别用「不记得了」「我说不上来」；具体剧情/年表/数字不确定才说记不清。',
   ''
 ].join('\n')
 

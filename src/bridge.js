@@ -10543,6 +10543,43 @@ async function main() {
     }
   }
 
+  // 机器人「被叫名字」时该认哪个称呼：群里用群名片/群昵称，私聊用登录昵称。
+  // 不能直接拿登录昵称：这个 QQ 号的登录名可能正是「大肥鱼」这类指向 DeepSeek 模型
+  // 本身的外号（见 LEGACY_SELF_ALIAS_KEYWORDS）。群友说「大肥鱼」是在聊模型，不是在
+  // 叫机器人；旧实现把它当 nameMention，于是每条带「大肥鱼」的消息都会触发一次唤醒
+  // ——也就是给 agent 发那条唤醒提示语。群内的真名（如群名片「小灰」）仍然算数。
+  const selfCallNameCache = new Map(); // groupId -> { name, ts }
+  const SELF_CALL_NAME_TTL_MS = 10 * 60 * 1000;
+  function isLegacySelfAliasName(name) {
+    const n = String(name ?? '').trim().toLowerCase();
+    return Boolean(n) && LEGACY_SELF_ALIAS_KEYWORDS.has(n);
+  }
+  /** 裸称呼（不带 @）能叫到机器人的名字，全部小写；群内以群名片为准。 */
+  function selfCallNames(kind, groupId) {
+    const names = [];
+    if (kind === 'group' && groupId !== undefined && groupId !== null) {
+      const cached = selfCallNameCache.get(String(groupId));
+      if (cached?.name) names.push(cached.name);
+    }
+    if (selfDisplayName && !isLegacySelfAliasName(selfDisplayName)) names.push(selfDisplayName);
+    return [...new Set(names.map((name) => String(name).trim().toLowerCase()).filter(Boolean))];
+  }
+  /** 首次在某群处理消息时取一次机器人自己的群名片（缓存 10 分钟；失败留空，不影响消息处理）。 */
+  async function refreshSelfCallName(kind, groupId) {
+    if (kind !== 'group' || groupId === undefined || groupId === null || !selfUserId) return;
+    const gid = String(groupId);
+    const cached = selfCallNameCache.get(gid);
+    if (cached && Date.now() - cached.ts < SELF_CALL_NAME_TTL_MS) return;
+    let name = '';
+    try { name = String(await resolveGroupMemberName(gid, selfUserId) ?? '').trim(); } catch {}
+    selfCallNameCache.set(gid, { name, ts: Date.now() });
+    if (selfCallNameCache.size > 200) {
+      for (const [gidKey, value] of selfCallNameCache) {
+        if (Date.now() - value.ts > SELF_CALL_NAME_TTL_MS) selfCallNameCache.delete(gidKey);
+      }
+    }
+  }
+
   // QQ 引用/回复解析缓存：messageId -> { sender, text, ts }，避免每条引用都调一次 OneBot API。
   const replyInfoCache = new Map(); // `kind:convId:messageId` -> { info, ts }
   const REPLY_INFO_TTL_MS = 10 * 60 * 1000;
@@ -10987,18 +11024,24 @@ async function main() {
     return text;
   }
 
-  function evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf) {
+  function evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf, selfNames = []) {
     if (kind === 'private') return 'private';
     const tr = st.wakeConfig?.triggers ?? {};
     if (tr.atMention) {
       const atSelf = Array.isArray(event?.message) && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === String(event?.self_id ?? ''));
       if (atSelf || quoteTargetIsSelf) return 'atMention';
     }
-    if (tr.nameMention && selfNickname) {
+    if (tr.nameMention) {
       // 用 plainContent（当前消息自己的文字）：textContent 含 `[引用 某人：原文]`，
       // 引用一条恰好提到机器人昵称的旧消息不该算「叫了名字」（那是被动触发的付费回合）。
+      // 只认机器人真正的称呼（selfNames；群内是群名片）。旧 DeepSeek 别名不算名字，
+      // 否则群里每句「大肥鱼」都会唤醒 agent（见 selfCallNames）。
+      const names = selfNames.length ? selfNames
+        : (selfDisplayName && !isLegacySelfAliasName(selfDisplayName) ? [String(selfDisplayName).toLowerCase()] : []);
       const lower = String(plainContent ?? '').toLowerCase();
-      if (lower.includes('@' + selfNickname.toLowerCase()) || lower.includes(selfNickname.toLowerCase())) return 'nameMention';
+      for (const name of names) {
+        if (lower.includes('@' + name) || lower.includes(name)) return 'nameMention';
+      }
     }
     if (Array.isArray(tr.keywords) && tr.keywords.length) {
       const lower = String(plainContent ?? '').toLowerCase();
@@ -12044,7 +12087,8 @@ async function main() {
         saveSocialV2State();
         scheduleWakeV2(key, 'bootstrap');
       } else {
-        const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf);
+        await refreshSelfCallName(kind, event?.group_id);
+        const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf, selfCallNames(kind, event?.group_id));
         if (reason) {
           scheduleWakeV2(key, reason);
         }

@@ -111,6 +111,12 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
       return { base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+k3ioAAAAASUVORK5CYII=' };
     }
     async fetchFaceEntity(id) { calls.faces.push(id); return null; }
+    // 机器人自己在群里的名片：nameMention 现在只认群名片/群昵称（登录昵称可能是
+    // 「大肥鱼」这类模型外号）。固定返回「小灰」，与线上观测到的群名片一致。
+    async getGroupMemberInfo(groupId, userId) {
+      if (String(userId) === '999') return { user_id: 999, nickname: '小灰', card: '小灰' };
+      return null;
+    }
     async request(action, params = {}) {
       // 群成员列表：v2 读工具 qq_get_group_members 会用到（含 WS 不可用时的 HTTP 兜底路径）。
       if (action === 'get_group_member_list') {
@@ -160,7 +166,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     emojiCdnCandidates, getImageDimensions, acceptImageBuffer, MAX_MEDIA_BYTES, bot,
     isConversationBusyV2, v2TurnStartAt, turnLeaseNoted, TURN_BUSY_LEASE_MS,
     settingFromDshNamespace, selfIdentityTextV2, buildWakeReminderPromptV2,
-    evaluateWakeTriggerV2,
+    evaluateWakeTriggerV2, selfCallNames, refreshSelfCallName,
     getMode() { return currentMode; },
     setSelfIdentity(display, id) {
       selfDisplayName = String(display ?? '');

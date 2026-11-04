@@ -110,3 +110,28 @@
 - 想彻底关闭机器人：停止桥接进程（start.bat 窗口 Ctrl+C）或 SnowLuma。
 - 修改白名单/角色/owner 后保存即热更新（控制台写入 config.json / state/*.json 后即时生效）；修改 preset（权威源在 `dsh/agent-presets/`，改完跑 `node scripts/build-agent-preset-patches.mjs` 重新生成 bundle patch）后重启 DSH 生效。
 - ⚠️ 桥接只能运行一个实例：消息异常时先检查任务管理器里是否有多余的 `node ...bridge.js`。
+
+### 替换线上 bridge.js（新版 bridge 文件）时保留 agent 提示行
+
+线上桥接的守护进程（`C:\qq-bridge\watchdog.mjs`）每 5 分钟检查一次 `C:\qq-bridge\src\bridge.js` 是否还带着这些补丁标记：
+
+`fastReplyV2`、`[[AGENT]]`、`切回快速通道待命`、`【回合纪律】`、`AFFECTION_STAGES`、`startContextSlimV2`、`你们最近聊到`
+
+只要少一个，它就直接用 `C:\qq-bridge\src\bridge.golden.js` 覆盖并重启桥接 —— **新版 bridge 文件会被整份回滚**（2026-11-04 22:42 就有一版因为少了 `[[AGENT]]` 被回滚）。
+
+- `[[AGENT]]` 是**快速通道的 agent 提示行**：`fastReplyV2()` 拼 `userPrompt` 时必须保留这一行（线上正本）：
+
+  ```js
+  '如果这个问题需要查资料、用工具或长期记忆（比如方舟/宝可梦/调酒配方/以前聊过的事），不要自己编，只输出 [[AGENT]]。记不清就记不清，不要假装查过资料。'
+  ```
+
+  只留下 `/\[\[AGENT\]\]/` 检测正则不算数——裸标记不在文件里，watchdog 同样判缺失并回滚；而且快速通道升级到 agent 的路径会变成永远不会触发。
+- 部署候选文件前先检查，全部命中才重启：
+
+  ```powershell
+  node scripts/check-bridge-marks.mjs <候选 bridge.js>
+  ```
+
+  命中会打印 OK、退出码 0；缺标记会逐个列出并以退出码 1 失败（缺 `[[AGENT]]` 时会额外点名「agent 提示行」）。
+- 更新 `C:\qq-bridge\src\bridge.golden.js`（回滚基线）前也对它跑一次同样的检查：golden 缺标记时 watchdog 每 5 分钟「回滚→重启」一次，永远恢复不到完好版本。
+- 通过后再覆盖 `C:\qq-bridge\src\bridge.js` 并按 `restart-bridge.ps1` 重启；否则下一次 5 分钟巡检就会回滚。

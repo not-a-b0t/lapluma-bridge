@@ -23,6 +23,7 @@
 //   R19 active（anyMessage）下被 @ 仍记成 atMention，不与广谱触发共用限频预算
 //   R20 旧 DeepSeek/AI 别名只算话题，不得再触发唤醒；第二人称提问仍生效
 //   R21 已持久化的 social-v2.json 旧关键词在加载时自动清掉
+//   R23 登录昵称是「大肥鱼」等模型外号时，只有群名片/群昵称才算「叫名字」
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -599,6 +600,46 @@ await test('R21 旧 social-v2.json 的旧别名在加载时清掉', async () => 
       h.evaluateWakeTriggerV2('group:456', st, event, 'group', 'deepseek 真强吗', 'deepseek 真强吗', false),
       null,
       '加载旧状态后也不能再被 deepseek 唤醒'
+    );
+  } finally { await h.close(); }
+});
+
+// ── R23. 登录昵称是模型外号时，只有群里真名才算「叫名字」───────────────────
+// 生产问题：这个 QQ 号的登录昵称就是「大肥鱼」/「小鲸鱼」这类 DeepSeek 外号，
+// nameMention 直接拿登录昵称做包含匹配 ⇒ 群里每句「大肥鱼」都会触发一次唤醒，
+// 而那条唤醒就是给 agent 的提示语（付费回合）。群友看到的机器人名字是群名片
+// （线上是「小灰」），所以被叫名字只该认群名片/群昵称，裸 @ 仍然走 atMention。
+await test('R23 群名片才算叫名字；登录昵称是 DeepSeek 外号时不再触发唤醒', async () => {
+  const h = await bridgeHarness();
+  try {
+    // 登录昵称是外号：连 selfCallNames 都不应把「大肥鱼」当成称呼。
+    h.setSelfIdentity('大肥鱼', '999');
+    assert.equal(h.selfCallNames('private', '123').length, 0, '纯外号登录昵称不能作为裸称呼');
+    const st = h.getSocialV2State('group:456');
+    const event = (text, selfId = '999') => ({ self_id: selfId, group_id: '456', user_id: '111', message: [{ type: 'text', data: { text } }] });
+    for (const text of ['大肥鱼在吗', '小鲸鱼是不是模型', '深海大肥鱼好看吗']) {
+      assert.equal(
+        h.evaluateWakeTriggerV2('group:456', st, event(text), 'group', text, text, false),
+        null,
+        `聊到模型外号「${text}」不应唤醒 agent`
+      );
+    }
+    // 群名片是真名：取到之后，群里叫这个名字仍然算 nameMention。
+    await h.refreshSelfCallName('group', '456');
+    const names = h.selfCallNames('group', '456');
+    assert.equal(names.join(','), '小灰', '群名片应成为该群唯一可被叫到的称呼（外号登录昵称不算）');
+    const called = '小灰在吗';
+    assert.equal(
+      h.evaluateWakeTriggerV2('group:456', st, event(called), 'group', called, called, false, names),
+      'nameMention',
+      '群里叫出群名片仍应唤醒'
+    );
+    // 裸 @ 走 atMention，与名字无关：即使登录昵称是外号也必须能叫到。
+    const atEvent = { self_id: '999', group_id: '456', user_id: '111', message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: ' 在吗' } }] };
+    assert.equal(
+      h.evaluateWakeTriggerV2('group:456', st, atEvent, 'group', '@999 在吗', '@999 在吗', false, names),
+      'atMention',
+      '@ 机器人仍然必须唤醒'
     );
   } finally { await h.close(); }
 });

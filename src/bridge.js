@@ -12292,12 +12292,29 @@ try {
         .map((s) => String(s.singer || "").trim())
         .filter(Boolean)
         .find((name) => text.includes(name));
-      if (singerName && !WANT_PLAY.test(text)) {
+      if (singerName) {
         const list = allSongs.filter((s) => s.singer === singerName);
-        const titles = list.map((s) => s.title).join('、');
-        await replyText(`【${singerName}】${list.length} 首：${titles}\n想听就说「来首${singerName}的」`);
-        log(`[fast] ${key} 歌手歌单「${singerName}」已直接回复（${list.length} 首）`);
-        return true;
+        if (!WANT_PLAY.test(text)) {
+          const titles = list.map((s) => s.title).join('、');
+          await replyText(`【${singerName}】${list.length} 首：${titles}\n想听就说「来首${singerName}的」`);
+          log(`[fast] ${key} 歌手歌单「${singerName}」已直接回复（${list.length} 首）`);
+          return true;
+        }
+        // 带播放动词（「Nirvana来一首」）→ 直接播这个歌手的一首
+        if (list.length) {
+          const pick = list[Math.floor(Math.random() * list.length)];
+          await sendVoiceForV2(key, pick.fileName, { label: '', verify: null, readback: false, audio: null });
+          log(`[voice] ${key} 快速通道按歌手点歌「${text}」→ ${pick.title}（${singerName}）${pick.fileName}`);
+          try {
+            const cur = getSocialV2State(key);
+            const seq = Number((cur.recentMessages || []).filter((m) => m && !m.isSelf && !m.biliBrief).slice(-1)[0]?.seq) || 0;
+            if (seq && Array.isArray(cur.unread)) {
+              const marked = acknowledgeMessagesV2(cur, seq);
+              if (marked > 0) log(`[fast] ${key} 歌手点歌已答至 seq${seq}，未读摘除 ${marked} 条`);
+            }
+          } catch {}
+          return true;
+        }
       }
     } catch {}
 

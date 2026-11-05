@@ -101,6 +101,13 @@ console.log('## 稳定判定（半成品不进库）');
 
   const empty = { ...file, bytes: 0, path: path.join(tmp, 'empty.mp3') };
   ok(tracker.settled([empty]).length === 0, '空文件不处理');
+
+  // 跨机拷贝 / 时钟回拨可能带来「未来」的修改时间，不能因此永远不处理
+  const future = { ...file, path: path.join(tmp, 'future.mp3'), mtimeMs: 10_000 };
+  clock = 7_000;
+  ok(tracker.settled([future]).length === 0, '未来修改时间第一次不处理');
+  clock = 9_000;
+  ok(tracker.settled([future]).length === 1, '未来修改时间不会永久卡住');
 }
 
 console.log('## 状态去重');

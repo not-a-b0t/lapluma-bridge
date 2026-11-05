@@ -83,7 +83,10 @@ export class FileStabilityTracker {
         this.seen.set(key, { signature, since: now });
         continue;
       }
-      if (file.bytes > 0 && now - prev.since >= this.settleMs && now - file.mtimeMs >= this.settleMs) {
+      // 修改时间在未来（跨机拷贝 / 系统时钟回拨）时不能把文件永久卡住：只按观察窗口判定。
+      const ageMs = now - file.mtimeMs;
+      const mtimeReady = ageMs < 0 || ageMs >= this.settleMs;
+      if (file.bytes > 0 && now - prev.since >= this.settleMs && mtimeReady) {
         this.done.set(key, signature);
         ready.push(file);
       }

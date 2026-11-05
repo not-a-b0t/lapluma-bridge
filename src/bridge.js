@@ -8976,7 +8976,7 @@ try {
     const n = Number(cfg.socialV2?.contextSlim?.everyHours);
     return n > 0 ? n : CONTEXT_SLIM_DEFAULT_HOURS;
   }
-  function slimContextsOnce(force = false) {
+  async function slimContextsOnce(force = false) {
     const sc = cfg.socialV2?.contextSlim ?? {};
     if (force !== true && sc.enabled === false) return { slimmed: [], skipped: 'disabled' };
     const hours = contextSlimHours();
@@ -8995,6 +8995,16 @@ try {
         born = st.birthtimeMs || st.ctimeMs;
       } catch { continue; }
       if (!born || born > cutoff) continue;
+      // 退役前必须先落一次摘要：DSH 会话一退役，上下文就清空了，
+      // 之后能靠的只有记忆链里的摘要。摘要失败就推迟到下一轮，
+      // 否则这次退役等于直接把这段时间的记忆扔掉。
+      try {
+        const summary = await summarizeConversation(key);
+        log(`[contextSlim] ${key} 退役前摘要已保存（${summary?.summary ? '有内容' : '空摘要'}）`);
+      } catch (error) {
+        log(`[contextSlim] ${key} 摘要失败，推迟退役：${error?.message ?? error}`);
+        continue;
+      }
       retireSession(key);
       done.push(`${key}(${Math.round((Date.now() - born) / 3600000)}h)`);
     }
@@ -9007,9 +9017,9 @@ try {
   function startContextSlimV2() {
     if (contextSlimTimer) return;
     log(`[contextSlim] 已启用：每 ${contextSlimHours()} 小时检查一次会话年龄，超龄就退役重建（记忆保留）`);
-    setTimeout(() => { try { slimContextsOnce(); } catch (e) { log('[contextSlim] 首次检查失败：' + (e?.message ?? e)); } }, 60 * 1000).unref?.();
+    setTimeout(() => { void slimContextsOnce().catch((e) => log('[contextSlim] 首次检查失败：' + (e?.message ?? e))); }, 60 * 1000).unref?.();
     contextSlimTimer = setInterval(() => {
-      try { slimContextsOnce(); } catch (e) { log('[contextSlim] 检查失败：' + (e?.message ?? e)); }
+      void slimContextsOnce().catch((e) => log('[contextSlim] 检查失败：' + (e?.message ?? e)));
     }, 3600 * 1000);
     contextSlimTimer.unref?.();
   }

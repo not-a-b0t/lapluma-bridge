@@ -11986,6 +11986,9 @@ try {
   }
 
   function withinTalkWindow(key, st) {
+    // 三道刹车只对羽毛笔这个会话生效（当初是为了防止两个 bot 互相纠缠）。
+    // 其他会话（博士私聊、群聊、其他好友）不受限，只靠刷屏掐断兜底。
+    if (String(key) !== 'private:2221214609') return true;
     const now = Date.now();
     const HOUR = 3600000;
     const sustained = Math.max(1, Number(cfg.socialV2?.talkWindow?.sustainedMinutes) || 5) * 60000;
@@ -12306,7 +12309,7 @@ try {
       });
       const inst = all.filter((s) => s.category === '纯音乐');
       if (inst.length) lines.push(`【纯音乐】${inst.length} 首：${inst.map((s) => s.title).join('、')}`);
-      await replyText('能唱的有（想看某个歌手的歌，直接说「周杰伦的歌」）：\n' + lines.join('\n'));
+      await replyText('……会这些。想听哪首，说名字就行。\n' + lines.join('\n'));
       log(`[fast] ${key} 歌单查询已直接回复（${byStyle.length} 类 + ${inst.length} 首纯音乐）`);
       return true;
     }
@@ -12323,7 +12326,7 @@ try {
         const list = allSongs.filter((s) => s.singer === singerName);
         if (!WANT_PLAY.test(text)) {
           const titles = list.map((s) => s.title).join('、');
-          await replyText(`【${singerName}】${list.length} 首：${titles}\n想听就说「来首${singerName}的」`);
+          await replyText(`${singerName}的，${list.length} 首：${titles}。\n要哪首，或者说「来首${singerName}的」我挑一首。`);
           log(`[fast] ${key} 歌手歌单「${singerName}」已直接回复（${list.length} 首）`);
           return true;
         }
@@ -12348,7 +12351,7 @@ try {
     // ③ 点歌：查库 → 直接发语音
     const hit = findLibrarySong(vc.dir, text);
     if (!hit || !hit.fileName) {
-      await replyText(`没唱过「${text}」这首。可以说：歌单 / 周杰伦的歌 / 来首随机的`);
+      await replyText(`这首没练过。歌单里有能唱的，或者直接说歌名。`);
       log(`[fast] ${key} 点歌「${text}」未命中，已提示用法`);
       return true;
     }

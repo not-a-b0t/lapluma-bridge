@@ -12193,6 +12193,16 @@ try {
     log('[fast] ' + key + ' 明确问记忆，交给完整形态');
     return 'agent';
   }
+  // 群聊分流：@ 之后的普通问句、闲聊、长句都走快速通道。
+  // 满血一次要 6 次 LLM 调用 × 17 万 token，群体闲聊撑不起这个成本。
+  // 只有「明确功能指令」和「明确问记忆」还走满血（下面两条判断）。
+  if (String(key).startsWith('group:')) {
+    const hardNeed = explicitFunctionCommandV2(text) || memoryRecallQuestionV2(text);
+    if (!hardNeed) {
+      log('[fast] ' + key + ' 群聊普通消息，走快速通道（满血仅限指令/记忆）');
+      return withinTalkWindow(key, st) ? 'fast' : 'silent';
+    }
+  }
   if (explicitFunctionCommandV2(text)) { log('[fast] ' + key + ' 明确指令调用功能，交给完整形态'); return 'agent'; }
       // 长度闸门：50~200 字默认交完整形态，但玩梗/段子/复制文案除外 —— 这类既没问句
   // 也没 @，走快速通道就够，免得一堆长段子把满血反复拉起。

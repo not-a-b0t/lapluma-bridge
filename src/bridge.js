@@ -12284,7 +12284,24 @@ try {
       return true;
     }
 
-    // ② 点歌：查库 → 直接发语音
+    // ② 只问歌手（没有「来首/放首/唱首/想听」这类播放动词）→ 回该歌手的歌单
+    try {
+      const allSongs = listLibrarySongs(vc.dir);
+      const WANT_PLAY = /来首|放首|唱首|来一首|放一首|唱一首|想听|听一下|播放|来一段|放一段/;
+      const singerName = allSongs
+        .map((s) => String(s.singer || "").trim())
+        .filter(Boolean)
+        .find((name) => text.includes(name));
+      if (singerName && !WANT_PLAY.test(text)) {
+        const list = allSongs.filter((s) => s.singer === singerName);
+        const titles = list.map((s) => s.title).join('、');
+        await replyText(`【${singerName}】${list.length} 首：${titles}\n想听就说「来首${singerName}的」`);
+        log(`[fast] ${key} 歌手歌单「${singerName}」已直接回复（${list.length} 首）`);
+        return true;
+      }
+    } catch {}
+
+    // ③ 点歌：查库 → 直接发语音
     const hit = findLibrarySong(vc.dir, text);
     if (!hit || !hit.fileName) {
       await replyText(`没唱过「${text}」这首。可以说：歌单 / 周杰伦的歌 / 来首随机的`);

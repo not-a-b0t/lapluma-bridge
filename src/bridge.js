@@ -26,7 +26,7 @@ import { safeFetchBuffer, safeFetchBinary, looksLikeImageBuffer } from './safe-f
 import { normalizeImageForModel } from './media-normalize.js';
 import { AUDIO_EXTS, cleanupTemp, describeAudio, formatBytes, formatDuration, inspectAudio, listAudioFiles, parseTargetKey, processAudioVolume, resolveAudioProcessing, resolveAudioSource, resolveFfmpeg, safeJoinLibrary } from './send-voice-lib.js';
 // 歌单的唯一事实来源是语音库目录：扫目录得到「能唱的歌」，发布脚本按同一规范入库。
-import { findLibrarySong, listLibrarySongTitles } from './song-library.js';
+import { findLibrarySong, groupLibrarySongs, listLibrarySongs, listLibrarySongTitles } from './song-library.js';
 import { discoverSnowLumaConnection, persistSnowLumaEndpoint, persistToken } from './snowluma-conn.js';
 import { SVG_MOTIONS, renderSvgPng, renderSvgVideo } from './svg-render.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
@@ -1932,17 +1932,30 @@ async function main() {
     return voiceCfg().dir;
   }
 
-  // 歌单 = 语音库里的成曲（命名规范 `羽毛笔-翻唱-<歌名>.mp3`，兼容历史 `羽毛笔-RVC-`）。
+  // 歌单 = 语音库里的成曲（翻唱 `羽毛笔-翻唱-<歌名>.mp3`、纯音乐 `纯音乐-<歌名>.mp3`，
+  // 兼容历史 `羽毛笔-RVC-` 与压缩包风格 `光州小曲(纯音乐).mp3`）。
   // 每次拼提示词都重新扫目录，所以训练出的新歌入库后立刻出现在所有会话里。
   function listCoverSongs() {
     return listLibrarySongTitles(coverAudioDir());
   }
 
-  // 从语音库里按歌名找完整翻唱歌（精确 → 忽略大小写/空格 → 问句包含）。
+  // 分类歌单：提示词、报错、/api/voice/list 共用，避免几处各拼一套。
+  function listSongCatalog() {
+    const songs = listLibrarySongs(coverAudioDir());
+    return { songs, groups: groupLibrarySongs(songs) };
+  }
+
+  function describeSongCatalog(catalog) {
+    return catalog.groups
+      .map((group) => `${group.category}：${group.songs.map((song) => song.title).join('、')}`)
+      .join('；');
+  }
+
+  // 从语音库里按歌名 / 分类 / 歌手找完整成品（精确 → 忽略大小写/空格 → 问句包含）。
   // 返回实际文件条目：不能再用歌名反推文件名，否则历史前缀 / 非 mp3 成品会点不响。
   function findCoverFile(name) {
     const found = findLibrarySong(coverAudioDir(), name);
-    return found ? { song: found.title, file: found.path } : null;
+    return found ? { song: found.title, file: found.path, category: found.category, singer: found.singer } : null;
   }
 
   async function sendVoiceForV2(key, voiceRef, { label = '', verify = null, readback = false, audio = null } = {}) {
@@ -1959,19 +1972,20 @@ async function main() {
         const want = String(spoken).replace(/[|｜][\s\S]*$/, '').trim();
         const cover = findCoverFile(want);
         if (!cover) {
-          const all = listCoverSongs();
+          const catalog = listSongCatalog();
+          const allText = describeSongCatalog(catalog) || '（暂无）';
           throw new Error(
-            `没有「${want || '这首'}」的翻唱。现在能放：${all.length ? all.join('、') : '（暂无）'}。` +
-            `要听就说要听哪一首，别给歌词——我不会照着词现唱，只会放已经做好的整首。`
+            `没有「${want || '这首'}」的成品。现在能放：${allText}。` +
+            `要听就说要听哪一首，也可以说「随机」「纯音乐」「翻唱」；别给歌词——我不会照着词现唱，只会放已经做好的整首。`
           );
         }
         voiceBudgetCheck(key, vc);
         const sentCover = await sendVoiceV2(key, cover.file, { guard: true, audit: true, audio });
         voiceBudgetCommit(key);
         recordVoiceSentV2(key, sentCover, label);
-        log(`[voice] ${key} 已发送翻唱 ${path.basename(cover.file)} (${sentCover.detail})`);
-        appendActivity(`${key} [voice] 发送翻唱 ${path.basename(cover.file)}`);
-        return { ...sentCover, file: cover.file, song: cover.song, readback: null };
+        log(`[voice] ${key} 已发送${cover.category} ${path.basename(cover.file)} (${sentCover.detail})`);
+        appendActivity(`${key} [voice] 发送${cover.category} ${path.basename(cover.file)}`);
+        return { ...sentCover, file: cover.file, song: cover.song, category: cover.category, singer: cover.singer, readback: null };
       }
       return await sendVoiceByTtsForV2(key, spoken, { label, verify, readback, audio, vc, mode: voiceMode, song });
     }
@@ -6384,6 +6398,11 @@ async function main() {
               // 歌单 = 语音库里认得出的成曲。和提示词里的【能唱的歌】同一个函数，
               // 所以这里看见的就是 AI 下一轮会看到的（方便确认新歌是否已经同步上）。
               songs: listCoverSongs(),
+              // 分类明细：控制台 / CLI 能核对「翻唱多少首、纯音乐多少首」。
+              songGroups: listSongCatalog().groups.map((group) => ({
+                category: group.category,
+                songs: group.songs.map((song) => ({ title: song.title, singer: song.singer || null }))
+              })),
               limits: { maxSeconds: voice.maxSeconds, maxBytes: voice.maxBytes, maxPerMinute: voice.maxPerMinute, maxPerHour: voice.maxPerHour },
               // ⚠️ 提示语里也不能出现绝对路径：AI 通道下同样要脱敏（dir 字段已经抑制了，
               // 但这里的模板字符串曾无条件插值 voice.dir —— 等于从旁边的字段又漏出去一次）。
@@ -11360,9 +11379,16 @@ async function main() {
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const proactiveLine = '【积极性】不要习惯性潜水：群里有你能接的话题就主动参与，偶尔插一句别人的话题也很正常；只有确实没话可说、对方已明确结束、或长时间没人说话时才潜水。\n\n';
     // 歌单：每次拼提示词都重新扫 audio 目录，所以新加的歌会立刻出现在所有会话里。
-    const coverSongs = listCoverSongs();
-    const coverLine = coverSongs.length
-      ? `【能唱的歌】${coverSongs.join('、')}（就这些，没有别的。有人问你会唱什么、让你列歌单，就照这行报给他；要放某首就用 qq_send_voice(voice="sing:歌名")，别改歌名、别现编新的）\n\n`
+    // 按「翻唱 / 纯音乐」分组给全量名单（模型要知道有哪些歌才能点歌、按歌手挑歌），
+    // 但明确要求先报分类和数量、对方追问细节时再列歌名，避免一开口就倒一大串。
+    const songCatalog = listSongCatalog();
+    const coverLine = songCatalog.songs.length
+      ? `【能唱的歌】共 ${songCatalog.songs.length} 首，按类型：\n` +
+        songCatalog.groups.map((group) => `- ${group.category}（${group.songs.length} 首）：${group.songs.map((song) => song.singer ? `${song.title}（${song.singer}）` : song.title).join('、')}`).join('\n') +
+        `\n只有这些，没有别的；别改歌名、别现编。放某首用 qq_send_voice(voice="sing:歌名")。` +
+        `随机点歌：对方没指定类型就先问「想听翻唱还是纯音乐」；对方没选类型、说都行，或再次要求随机，就全随机（sing:随机），别再问第二次；指定类型就在那个类型里随机（sing:翻唱 / sing:纯音乐）。` +
+        `报歌单：先只报类型和数量（如「翻唱 21 首，纯音乐 2 首」），对方问「都有哪些 / 详细点」再按类型列歌名，一次最多列一个类型。` +
+        `按歌手点歌：对方说「唱周杰伦的」这类，就从名单里挑那位歌手的歌；不确定歌手或名单里没有就直说。\n\n`
       : '';
     const replyTiming = replyTimingV2(st);
     const replyLine = `【首回复节奏】先处理已有消息，完整的问题及时回答。需要确认对方是否继续补充时，用 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})；从最后来信计时，合批和读提示词的耗时也算，目前还差约 ${Math.ceil(replyTiming.remainingQuietMs / 1000)} 秒静默。已安静够久可直接回，工具也会立即返回并补上思考期间的新消息。只有明确没说完、你确实要等下文时，才用普通 messages 长等待。\n\n`;

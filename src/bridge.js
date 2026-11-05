@@ -22,6 +22,7 @@ import { SENSITIVE_RE } from './sensitive.js';
 import { looksLikeUnfinished } from './v2-wait.js';
 import { compactModelMessage, describeAge } from './qq-model-view.js';
 import { buildBiliBriefBlock } from './bili-brief.js';
+import { webSearch } from './web-search.js';
 import { safeFetchBuffer, safeFetchBinary, looksLikeImageBuffer } from './safe-fetch.js';
 import { normalizeImageForModel } from './media-normalize.js';
 import { AUDIO_EXTS, cleanupTemp, describeAudio, formatBytes, formatDuration, inspectAudio, listAudioFiles, parseTargetKey, processAudioVolume, resolveAudioProcessing, resolveAudioSource, safeJoinLibrary } from './send-voice-lib.js';
@@ -12106,7 +12107,6 @@ try {
       /^(?:点|来|放)(?:一?首|歌)|^(?:唱)(?:一?[首个点])?(?:歌|首|句|段)|^(?:听你唱|给我唱|唱给我|你唱(?:一?[首个]))|^(?:发|来|生成|做)(?:一?[个条段])?(?:语音|视频)/,
       /^(?:你|能不能|可以|能|可不可以|帮我|给我|替我|帮忙|麻烦你)?(?:搜|查|搜索|百度|谷歌|找)(?:一?下|一?搜|一?个|查|搜|找|资料|攻略|剧情|干员|技能|档案)/,
       /(?:帮我|给我|替我|帮忙|麻烦你)[^。！？!?]{0,12}(?:搜|查|搜索|百度|谷歌)/,
-      /^(?:翻译|翻一下|译一下)|(?:帮我|给我|替我|帮忙)翻译/,
       /(?:提醒我|设(?:一?个|个)?提醒|定(?:一?个|个)?闹钟|叫我起|到点告诉我)/
     ].some((re) => re.test(s));
   }
@@ -12150,6 +12150,22 @@ try {
   // （每拉起一次满血就要重读整段上下文，点一首歌的代价太高）。
   if (/唱|点歌|歌单|听你唱|来一首|来首|点一首|放一首|唱首|唱个|歌名/i.test(text)) {
     return 'song';
+  }
+  // 画图：直接让快速通道的模型产出 SVG，再本地渲染发图，不用拉起满血。
+  if (/^(?:你|能不能|可以|能|可不可以|帮我|给我|替我|帮忙|麻烦你)?\s*(?:画|生成|做|弄|整|拍|出)(?:一?[张个幅])?(?:图|画|头像|壁纸|立绘|自拍|照片|海报|封面)/.test(text)) {
+    return 'draw';
+  }
+  // 搜索：直接调 web-search 模块，不用拉起满血。
+  if (/^(?:你|能不能|可以|能|可不可以|帮我|给我|替我|帮忙|麻烦你)?\s*(?:搜|查|搜索|百度|谷歌)/.test(text)) {
+    return 'search';
+  }
+  // 提醒：纯本地操作，直接调 addReminder。
+  if (/提醒我|设(?:一?个)?提醒|定(?:一?个)?闹钟|叫我起|到点告诉我/.test(text)) {
+    return 'remind';
+  }
+  // B 站链接：只有明确要求总结时才处理，否则留给普通回复。
+  if (/https?:\/\/|b23\.tv|BV[0-9A-Za-z]{10}|bilibili\.com/i.test(text) && /总结|讲讲|说说|看看这|什么内容|讲一下|概括|介绍下/.test(text)) {
+    return 'bili';
   }
   // 消息本身就命中曲库歌名（比如只发两个字「绿色」）：同样交给完整形态。
   try {
@@ -12309,6 +12325,120 @@ try {
     }
     await sendVoiceForV2(key, hit.fileName, { label: '', verify: null, readback: false, audio: null });
     log(`[voice] ${key} 快速通道点歌「${text}」→ ${hit.title}（${hit.category}）${hit.fileName}`);
+    return true;
+  }
+
+  // 快速通道统一取「最后一条对方消息」的文本。
+  function fastIncomingTextV2(key) {
+    const st = getSocialV2State(key);
+    const last = (st.recentMessages || []).filter((m) => !m.isSelf && !m.biliBrief).slice(-1)[0];
+    return String(last?.plain || last?.text || '').trim();
+  }
+
+  // 统一发文本（不经过 sendChain，点歌/搜索这类一次性回复够用）。
+  async function fastReplyTextV2(key, content) {
+    const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+    const [kind, id] = key.split(':');
+    const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+    const segments = [{ type: 'text', data: { text: String(content).slice(0, 1800) } }];
+    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+    await fetch(`${httpUrl}/${action}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(cfg.snowluma?.accessToken ? { authorization: `Bearer ${cfg.snowluma.accessToken}` } : {}) },
+      body: JSON.stringify(params),
+      signal: AbortSignal.timeout(20000),
+    });
+  }
+
+  // 画图：让快速通道的模型写 SVG，本地渲染成 PNG 直接发，全程不碰 agent。
+  async function fastDrawRequestV2(key) {
+    const text = fastIncomingTextV2(key);
+    if (!text) return false;
+    const apiKey = fastProviderKeyV2();
+    if (!apiKey) return false;
+    const model = String(cfg.socialV2?.fastReply?.model || 'deepseek-v4.1-flash');
+    const base = String(cfg.socialV2?.fastReply?.baseUrl || 'https://88api.ai/v1').replace(/\/+$/, '');
+    const sys = '你是插图机器人。根据描述生成一个简洁的 SVG 图（viewBox 0 0 900 900，构图完整、配色克制）。只输出 SVG 代码本身，不要解释，不要 markdown 代码块。';
+    const res = await fetch(base + '/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'system', content: sys }, { role: 'user', content: text }],
+        stream: false,
+        max_tokens: 3000,
+      }),
+      signal: AbortSignal.timeout(90000),
+    });
+    const body = await parseChatCompletion(res);
+    let svg = String(body?.choices?.[0]?.message?.content ?? '').trim();
+    svg = svg.replace(/^```(?:svg|xml)?\s*/i, '').replace(/```\s*$/, '').trim();
+    const start = svg.indexOf('<svg');
+    if (start > 0) svg = svg.slice(start);
+    if (!svg.startsWith('<svg')) { log(`[fast] ${key} 画图：模型没给出 SVG，回退`); return false; }
+    const png = await renderSvgPng(svg, { width: 900, height: 900, label: 'draw' });
+    if (!png || !png.length) return false;
+    await sendLocalMediaV2(key, png, { kind: 'image', mime: 'image/png', caption: '', timeoutMs: 120000 });
+    log(`[fast] ${key} 画图已直接生成并发送（${Math.round(png.length / 1024)} KB）`);
+    return true;
+  }
+
+  // 搜索：直接调 web-search。
+  async function fastSearchRequestV2(key) {
+    const text = fastIncomingTextV2(key);
+    const query = text.replace(/^(?:你|能不能|可以|能|可不可以|帮我|给我|替我|帮忙|麻烦你)?\s*(?:搜|查|搜索|百度|谷歌)(?:一下|一搜|一?个)?\s*/u, '').replace(/[。！？!?]+$/u, '').trim();
+    if (!query || query.length > 80) return false;
+    const out = await webSearch(query, { maxResults: 5 });
+    const results = Array.isArray(out?.results) ? out.results.slice(0, 3) : [];
+    if (!results.length) { await fastReplyTextV2(key, `没搜到「${query}」的相关结果。`); return true; }
+    const lines = results.map((r, i) => {
+      const head = `${i + 1}. ${r.title || '(无标题)'}`;
+      const link = r.url ? '\n' + r.url : '';
+      const snip = r.snippet ? '\n' + String(r.snippet).slice(0, 70) : '';
+      return head + link + snip;
+    }).join('\n\n');
+    await fastReplyTextV2(key, lines);
+    log(`[fast] ${key} 搜索「${query}」直接回复 ${results.length} 条（${out?.provider || "?"}）`);
+    return true;
+  }
+
+  // 提醒：解析「N点 / N分钟后 / 明天N点」后直接 addReminder。
+  async function fastRemindRequestV2(key) {
+    const text = fastIncomingTextV2(key);
+    const now = new Date();
+    let at = 0;
+    const inMin = /(\d{1,4})\s*分钟?后/.exec(text);
+    const clock = /(\d{1,2})\s*[:：]\s*(\d{2})/.exec(text) || /(\d{1,2})\s*点(?:\s*(\d{1,2})\s*分?)?/.exec(text);
+    if (inMin) {
+      at = Date.now() + Number(inMin[1]) * 60 * 1000;
+    } else if (clock) {
+      const hh = Number(clock[1]);
+      const mm = Number(clock[2] || 0);
+      if (hh <= 23 && mm <= 59) {
+        const target = new Date(now);
+        target.setHours(hh, mm, 0, 0);
+        if (/明天/.test(text) || target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1);
+        at = target.getTime();
+      }
+    }
+    if (!at) { await fastReplyTextV2(key, '要提醒什么？说个时间，比如「提醒我 8 点吃药」或「20 分钟后提醒我喝水」。'); return true; }
+    const content = text.replace(/提醒我|设(?:一?个)?提醒|定(?:一?个)?闹钟|叫我起|到点告诉我/gu, '').replace(/^[，,。\s]+/u, '').trim() || '提醒';
+    addReminder({ key, at, text: content });
+    const when = new Date(at);
+    const stamp = `${String(when.getMonth() + 1).padStart(2, '0')}-${String(when.getDate()).padStart(2, '0')} ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`;
+    await fastReplyTextV2(key, `好，${stamp} 提醒你：${content}`);
+    log(`[fast] ${key} 提醒已设置 ${stamp}：${content}`);
+    return true;
+  }
+
+  // B 站链接：明确被要求总结时才跑，且只要一小段，不刷屏。
+  async function fastBiliRequestV2(key) {
+    const st = getSocialV2State(key);
+    const block = await buildBiliBriefBlock({ messages: st.recentMessages || [] });
+    if (!block) return false;
+    const short = String(block).replace(/\n{2,}/g, '\n').slice(0, 600);
+    await fastReplyTextV2(key, short);
+    log(`[fast] ${key} B 站链接直接总结（${short.length} 字）`);
     return true;
   }
 
@@ -12514,6 +12644,13 @@ try {
       void fastSongRequestV2(key, reason)
         .then((ok) => { if (!ok) scheduleAgentWakeV2(key, reason); })
         .catch((e) => { log('[fast] 点歌异常：' + (e?.message ?? e)); scheduleAgentWakeV2(key, reason); });
+      return;
+    }
+    const fastTools = { draw: fastDrawRequestV2, search: fastSearchRequestV2, remind: fastRemindRequestV2, bili: fastBiliRequestV2 };
+    if (fastTools[decision]) {
+      void fastTools[decision](key)
+        .then((ok) => { if (!ok) scheduleAgentWakeV2(key, reason); })
+        .catch((e) => { log('[fast] ' + decision + ' 异常：' + (e?.message ?? e)); scheduleAgentWakeV2(key, reason); });
       return;
     }
     if (decision === 'silent') {

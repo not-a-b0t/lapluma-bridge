@@ -155,6 +155,17 @@ export function parseSongFileName(fileName) {
     }
   }
 
+  // 歌手 - 歌名：`郑智化 - 水手.mp3`、`林俊杰 - 修炼爱情.mp3`。
+  // 训练曲库统一用这个格式，成曲沿用后也能直接按歌手分组。
+  const singerSplit = /^(.{1,24}?)\s*[-–—]\s+(.+)$/u.exec(stem);
+  if (singerSplit) {
+    const singer = singerSplit[1].trim();
+    const title = singerSplit[2].trim();
+    if (singer && title && !/^\d+$/.test(singer)) {
+      return { title, singer, category: '翻唱', legacy: false, zipStyle: false };
+    }
+  }
+
   // 压缩包风格：<歌名>(纯音乐) / <歌名>（翻唱）
   const suffix = stem.match(/^(.*?)[（(]\s*([^（）()]+?)\s*[）)]$/u);
   if (suffix) {
@@ -338,6 +349,23 @@ export function groupLibrarySongs(songs) {
     .filter((group) => group.songs.length > 0);
 }
 
+  /**
+   * 按歌手分组（歌单展示用）：有歌手的按歌手归类，没有的归到「其他」。
+   * 返回 [{ singer, songs }]，按歌曲数量降序。
+   */
+  export function groupLibraryBySinger(songs) {
+    const list = Array.isArray(songs) ? songs : [];
+    const map = new Map();
+    for (const song of list) {
+      const singer = String(song?.singer || '').trim() || '其他';
+      if (!map.has(singer)) map.set(singer, []);
+      map.get(singer).push(song);
+    }
+    return [...map.entries()]
+      .map(([singer, items]) => ({ singer, songs: items }))
+      .sort((a, b) => b.songs.length - a.songs.length);
+  }
+
 function looseText(value) {
   return String(value ?? '')
     .toLowerCase()
@@ -395,7 +423,11 @@ export function findLibrarySong(dir, query, { random = Math.random } = {}) {
   if (category) {
     return pickRandom(songs.filter((song) => song.category === category));
   }
-  if (randomLike) return pickRandom([...songs].sort(preferCover));
+    if (randomLike) {
+      // 用户没说「纯音乐」时只从翻唱里随机：纯音乐是伴奏，贸然播出去很像放错歌。
+      const covers = songs.filter((song) => song.category !== '纯音乐');
+      return pickRandom([...(covers.length ? covers : songs)].sort(preferCover));
+    }
 
   // 歌手：只有侧车元数据里记录了歌手才认。支持「周杰伦」「唱周杰伦的」「周杰伦的歌」。
   const singerQueries = [want];

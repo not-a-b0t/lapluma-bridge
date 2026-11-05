@@ -12051,8 +12051,35 @@ try {
   // 返回 'fast'（快速通道）、'agent'（完整形态）或 'silent'（这次不回复）。
   // 完整形态只留给：明确指令调用功能、自身记忆强相关、媒体/链接/显式要求完整模式。
   // 快速通道额度用完时保持静默，不再为了回一句普通闲聊去重建完整 agent 上下文。
+  // 点歌/歌单意图判断，故意不看唤醒原因 —— 群里没 @ 也算。
+  // 返回 true 表示交给 song 路由（快速通道直接处理），false 走原来的判断。
+  function fastSongRouteV2(key) {
+    try {
+      const st = getSocialV2State(key);
+      const last = (st.recentMessages || []).filter((m) => !m.isSelf && !m.biliBrief).slice(-1)[0];
+      const text = String(last?.plain || last?.text || '').trim();
+      if (!text) return false;
+      const vc = voiceCfg();
+      if (!vc || !vc.enabled) return false;
+      // ① 15 字以内能直接匹配歌名/歌手
+      if (text.length <= 15) {
+        const hit = findLibrarySong(vc.dir, text);
+        if (hit && hit.fileName) return true;
+      }
+      // ② 歌单/曲库类问法
+      if (/(歌单|曲库|能唱|会唱|唱啥|唱什么|唱哪些|有啥歌|有什么歌|哪些歌|哪些曲子|几首歌|几首|多少首|菜单)/.test(text)) return true;
+      // ③ 点歌动词（20 字以内，排除点赞/点外卖）
+      if (text.length <= 20 && /唱|点歌|点一首|点个|放一首|放个|放首|来一首|来首|来个|听你|想听/.test(text)) {
+        if (!/点赞|点个赞|点外卖|点餐|点菜/.test(text)) return true;
+      }
+      return false;
+    } catch { return false; }
+  }
+
   function fastReplyDecisionV2(key, reason) {
     if (cfg.socialV2?.fastReply?.enabled === false) return 'agent';
+    // 点歌优先：不要求 reason 是 atMention/private —— 群里没 @ 也能点歌。
+    if (fastSongRouteV2(key)) return 'song';
     if (!/^(atMention|nameMention|question|private)/.test(String(reason ?? ''))) return 'agent';
     const st = getSocialV2State(key);
     // /chat on 的 owner 私聊强制完整模式（agent），不抢快速通道

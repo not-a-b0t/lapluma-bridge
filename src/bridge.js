@@ -1953,9 +1953,17 @@ try {
         try {
           const hit = findLibrarySong(vc.dir, spoken);
           if (hit && hit.fileName) {
+            log(`[voice] ${key} 点歌「${spoken}」→ ${hit.title}（${hit.category}）${hit.fileName}`);
             return await sendVoiceForV2(key, hit.fileName, { label, verify, readback, audio });
           }
-        } catch { /* 找不到就用现场合成 */ }
+        } catch (error) {
+          log(`[voice] ${key} 点歌「${spoken}」查找异常：${error?.message ?? error}`);
+        }
+        // 短查询当「歌名」处理：库里没有就直接说唱不了，不要再硬合成一段残次音频。
+        // 长文本当「歌词」处理，继续走下面的现场合成。
+        if (spoken.length <= 12) {
+          throw new Error(`我没唱过「${spoken}」这首；能唱的有：${(listLibrarySongTitles(vc.dir) || []).join("、")}`);
+        }
       }      return await sendVoiceByTtsForV2(key, spoken, { label, verify, readback, audio, vc, mode: voiceMode, song, clip });
     }
     const resolved = resolveVoicePathForV2(voiceRef);

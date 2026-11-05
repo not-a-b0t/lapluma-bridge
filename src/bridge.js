@@ -11333,7 +11333,6 @@ try {
   function evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf) {
     if (kind === 'private') return 'private';
     const tr = st.wakeConfig?.triggers ?? {};
-    if (tr.anyMessage) return 'anyMessage';
     if (tr.atMention) {
       const atSelf = Array.isArray(event?.message) && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === String(event?.self_id ?? ''));
       if (atSelf || quoteTargetIsSelf) return 'atMention';
@@ -11370,6 +11369,10 @@ try {
         return `speaker:${senderLabel}`;
       }
     }
+    // 广谱触发放在具体触发之后：active 模式（anyMessage）下被 @ 仍然记成
+    // atMention，而不是 anyMessage —— 这样「有人直接找你」不会和「随便接一句」
+    // 共用同一个低优先级限频预算（PR #6）。
+    if (tr.anyMessage) return 'anyMessage';
     if (Number(tr.probability) > 0 && Math.random() < Number(tr.probability)) {
       // 概率唤醒降噪：15 分钟内刚说过话就不再被概率叫醒；且必须有在跟进的话题/待说的事
       const lastAi = Number(st.lastAiReplyAt || 0);
@@ -11993,6 +11996,14 @@ try {
   // 与「未读消息」无关的唤醒原因（定时器/引导）。这些原因在会话繁忙时被暂存后，
   // 不能用「unread 里还有没有对应 seq」来判断是否还要补发 —— 那一轮很可能已经把
   // 未读全部标读了，结果就是 timeout 定时器被静默丢掉、会话停在无定时器的静默态。
+  // 用户直接触发的唤醒：这些是「有人找你」，不是机器人自己想说话（按 PR #9）。
+  const DIRECT_WAKE_REASONS = new Set([
+    'private', 'atMention', 'question', 'speaker', 'nameMention', 'keyword', 'poke', 'admin'
+  ]);
+  function isDirectWakeReasonV2(reason) {
+    return DIRECT_WAKE_REASONS.has(String(reason ?? '').split(':')[0]);
+  }
+
   const TIMER_WAKE_REASONS = new Set(['timeout', 'replyCheck', 'proactiveCheck', 'bootstrap', 'admin']);
   function isTimerWakeReason(reason) {
     return TIMER_WAKE_REASONS.has(String(reason ?? '').split(':')[0]);
@@ -12500,42 +12511,59 @@ try {
   function replayPendingWakeReasonsV2(key) {
     const st = getSocialV2State(key);
     if (!Array.isArray(st.pendingWakeReasons) || !st.pendingWakeReasons.length) return null;
-    const item = st.pendingWakeReasons.shift();
-    if (!item || typeof item !== 'object') return null;
-    if (isTimerWakeReason(item.reason)) {
-      if (item.reason === 'timeout') {
-        log(`[reserved2] ${key} 补收繁忙期间到期的潜水定时器`);
-        setupSleepTimerV2(key);
-      } else if (item.reason === 'replyCheck') {
-        log(`[reserved2] ${key} 补排繁忙期间的回复检查`);
-        scheduleReplyCheckV2(key);
-      } else if (item.reason === 'proactiveCheck') {
-        // 主动机会有周期性重排，错过一次可接受（也不该在回合结束时立刻补一刀）。
-        log(`[reserved2] ${key} 繁忙期间的主动机会已过期，跳过补发`);
-      } else {
-        log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}`);
-        scheduleWakeV2(key, item.reason);
+    let skipped = null;
+    // 队头可能压着「已经被上一回合处理过」的旧唤醒。旧实现只检查队头就返回：
+    // 一条过期消息会把后面真正没人答的 @/私聊永远挡在队里（回合结束后不会再有
+    // 下一次 replay），QQ 上表现为「它不理我」。这里逐个丢掉已处理的旧项，直到
+    // 找到还需要补发的那一条。
+    while (st.pendingWakeReasons.length) {
+      const item = st.pendingWakeReasons.shift();
+      if (!item || typeof item !== 'object') continue;
+      if (isTimerWakeReason(item.reason)) {
+        if (item.reason === 'timeout') {
+          log(`[reserved2] ${key} 补收繁忙期间到期的潜水定时器`);
+          setupSleepTimerV2(key);
+        } else if (item.reason === 'replyCheck') {
+          log(`[reserved2] ${key} 补排繁忙期间的回复检查`);
+          scheduleReplyCheckV2(key);
+        } else if (item.reason === 'proactiveCheck') {
+          // 主动机会有周期性重排，错过一次可接受（也不该在回合结束时立刻补一刀）。
+          log(`[reserved2] ${key} 繁忙期间的主动机会已过期，跳过补发`);
+        } else {
+          log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}`);
+          scheduleWakeV2(key, item.reason);
+        }
+        return { reason: item.reason, action: 'timer' };
       }
-      return { reason: item.reason, action: 'timer' };
+      const stillRelevant = Array.isArray(st.unread) && st.unread.some((m) => m && Number(m.seq) >= Number(item.seq));
+      if (stillRelevant || directWakeUnansweredV2(st, item)) {
+        log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}@seq${item.seq}`);
+        scheduleWakeV2(key, item.reason);
+        return { reason: item.reason, action: 'replayed' };
+      }
+      log(`[reserved2] ${key} 繁忙期间唤醒 ${item.reason}@seq${item.seq} 已被当前回合处理，跳过补发`);
+      skipped = { reason: item.reason, action: 'skipped' };
     }
-    // 已经回答过就别补发：只看 unread 会重复
-    const seqNum = Number(item.seq) || 0;
-    const recent = Array.isArray(st.recentMessages) ? st.recentMessages : [];
-    const target = recent.find((m) => m && Number(m.seq) === seqNum) || null;
-    const targetTime = Number(target?.time) || 0;
-    const alreadyReplied = targetTime > 0 && recent.some((m) => m && m.isSelf && Number(m.time) > targetTime);
-    if (alreadyReplied) {
-      log(`[reserved2] ${key} 繁忙期间唤醒 ${item.reason}@seq${item.seq} 已经回答过，跳过补发`);
-      return { reason: item.reason, action: 'skipped' };
-    }
-    const stillRelevant = Array.isArray(st.unread) && st.unread.some((m) => m && Number(m.seq) >= seqNum);
-    if (stillRelevant) {
-      log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}@seq${item.seq}`);
-      scheduleWakeV2(key, item.reason);
-      return { reason: item.reason, action: 'replayed' };
-    }
-    log(`[reserved2] ${key} 繁忙期间唤醒 ${item.reason}@seq${item.seq} 已被当前回合处理，跳过补发`);
-    return { reason: item.reason, action: 'skipped' };
+    return skipped;
+  }
+
+  /**
+   * 繁忙期间暂存的「有人找你」唤醒，是否还没得到任何回应。
+   *
+   * 只看 unread 会误判：处理繁忙暂存的回合可能已经调过 qq_mark_read / 关闭等待把
+   * 未读清空，而那条 @ 是回合开始之后才到的，模型根本没看到。此时若机器人之后
+   * 没有再发过言，就必须补发，否则就是静默丢回复。比较消息时间与 lastAiReplyAt；
+   * 找不到消息（已被 recentMessages 淘汰）或时间时返回 false，维持原来的 unread
+   * 判定；定时器类唤醒不参与。
+   */
+  function directWakeUnansweredV2(st, item) {
+    if (!isDirectWakeReasonV2(item?.reason)) return false;
+    const seq = Number(item?.seq) || 0;
+    if (!seq || !Array.isArray(st?.recentMessages)) return false;
+    const msg = st.recentMessages.find((m) => m && Number(m.seq) === seq);
+    const at = Number(msg?.time) || 0;
+    if (!at) return false;
+    return (Number(st.lastAiReplyAt) || 0) <= at;
   }
 
   function setupSleepTimerV2(key) {

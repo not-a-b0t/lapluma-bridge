@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Real-browser tests against an isolated fixture. Never starts qq-bridge or sends real messages. */
+/** 针对隔离 fixture 的真实浏览器测试。绝不启动 qq-bridge，也不发送真实消息。 */
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -46,7 +46,7 @@ async function test(name, fn) {
 try {
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
-  // Even if a future console accidentally references an external endpoint, tests cannot reach it.
+  // 即使将来控制台意外引用了外部端点，测试也访问不到它。
   await context.route('**/*', async route => {
     const requested = new URL(route.request().url());
     if (requested.origin === fixture.url) return route.continue();
@@ -112,7 +112,7 @@ try {
     await navigate('overview');
     await page.waitForTimeout(3300); // Exercise the real 3-second status polling interval.
     for (const [id, value] of Object.entries(drafts)) assert.equal(await (await reveal(`#${id}`)).inputValue(), value, `${id} lost its draft`);
-    // Restore fixture defaults so the independent payload baseline remains deterministic.
+    // 恢复 fixture 默认值，让独立的 payload 基线保持确定性。
     await page.reload();
     await page.waitForFunction(() => document.getElementById('v2AgentPreset')?.value === 'qq-chat-v2');
   });
@@ -192,7 +192,7 @@ try {
     assert.equal(body.send.maxSendPerMinute, 0);
     assert.equal(body.provideRecommendations, false);
     assert.equal(body.tools[await firstTool.getAttribute('data-v2-tool')], false);
-    // The lower save button must submit the same complete configuration.
+    // 下方保存按钮必须提交同一份完整配置。
     await page.waitForFunction(() => document.getElementById('v2AgentPreset').value === 'contract-v2');
     assert.deepEqual(await clickWrite('#v2ConfigSave', '/api/socialV2/config'), body);
     assert.deepEqual(await clickWrite('#v2PauseBtn', '/api/socialV2/activity'), { paused: true });

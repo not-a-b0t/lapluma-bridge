@@ -7,7 +7,7 @@ import {
   SessionRouter,
 } from './session-router.mjs';
 
-const ownerQQ = 42; // Synthetic test identity.
+const ownerQQ = 42; // 合成测试身份。
 const ownerKey = `private:${ownerQQ}`;
 
 function stateWith(key, policy) {
@@ -35,11 +35,9 @@ test('initial owner private is closed-agent and all other channels simulate', ()
   assert.equal(router.modeFor('private:9'), 'simulation');
   assert.equal(router.modeFor('group:9'), 'simulation');
   assert.equal(router.presetFor('group:9'), 'qsh-sim');
-  // Whatever this constructor emits must be loadable by it. Keeping the raw
-  // legacy `reserved2` spelling in `defaults.mode` next to the canonical
-  // `qsh-sim` preset produces a state this very loader rejects (the legacy
-  // spelling only accepts the legacy preset), so the persisted default is
-  // canonicalised on the way out.
+  // 这个构造函数产出的状态必须能被它自己重新加载。若把旧的 `reserved2` 拼写
+  // 与规范的 `qsh-sim` preset 一起留在 `defaults.mode` 里，加载器会拒绝这份
+  // 状态（旧拼写只接受旧 preset），所以持久化的默认值在输出时就已规范化。
   const reloaded = new SessionRouter({ ownerQQ, state: router.snapshot() });
   assert.equal(reloaded.defaultMode, router.defaultMode);
   assert.equal(reloaded.presetFor('group:9'), 'qsh-sim');

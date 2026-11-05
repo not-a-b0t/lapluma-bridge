@@ -1,5 +1,5 @@
-// Execute the real bridge initialization/functions against temporary files and fake peers.
-// No production config, QQ connection, DSH process, or persistent home is accessed.
+// 对临时文件和假 peer 执行真实的 bridge 初始化/函数。
+// 不访问任何生产配置、QQ 连接、DSH 进程或持久化 home。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -107,7 +107,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     async sendGroupMessage(id, text) { calls.sent.push({ kind: 'group', id, text }); }
     async getImage({ file }) {
       calls.images.push(file);
-      // Valid 1 × 1 PNG, supplied entirely in memory by the fixture gateway.
+      // 合法的 1 × 1 PNG，完全由 fixture 网关在内存中提供。
       return { base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+k3ioAAAAASUVORK5CYII=' };
     }
     async fetchFaceEntity(id) { calls.faces.push(id); return null; }
@@ -229,8 +229,8 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     cleanupTemp: () => {},
     ...globals,
   });
-  // Execute the pure model view in the bridge realm. Its plain-object checks
-  // should see the same prototypes as real bridge messages, just as in Node.
+  // 在 bridge 的 realm 里执行纯模型视图。它的普通对象检查应当看到与真实
+  // bridge 消息相同的原型，就像在 Node 里一样。
   const modelViewSource = fs.readFileSync(path.join(root, 'src/qq-model-view.js'), 'utf8').replace(/^export /gm, '');
   vm.runInContext(`Object.assign(globalThis, (() => { ${modelViewSource}\nreturn { compactModelMessage, compactModelData, serializeModelData, describeAge }; })());`, context);
   vm.runInContext(source + '\nglobalThis.auditReady = main();', context);

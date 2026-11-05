@@ -1,4 +1,4 @@
-// Execute both real preset plugins against a captured tools service, without DSH/QQ.
+// 用捕获的 tools service 执行两个真实 preset 插件，不依赖 DSH/QQ。
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

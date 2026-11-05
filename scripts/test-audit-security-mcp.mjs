@@ -1,4 +1,4 @@
-// Exercise MCP callbacks with a fake transport: no network, config or stdio server.
+// 用假传输执行 MCP 回调：不访问网络、配置或 stdio server。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';

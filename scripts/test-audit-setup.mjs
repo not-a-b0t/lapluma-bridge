@@ -1,6 +1,6 @@
-// Offline integration tests. Every setup invocation receives its own repository and DSH_HOME.
-// QQ_BRIDGE_TEST_YAML_ROOT is only useful when auditing with an intentionally read-only
-// node_modules tree; normal installs resolve the declared js-yaml dependency directly.
+// 离线集成测试。每次 setup 调用都拿到自己的仓库和 DSH_HOME。
+// QQ_BRIDGE_TEST_YAML_ROOT 只在审计故意设为只读的 node_modules 树时有用；
+// 正常安装会直接解析声明的 js-yaml 依赖。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -125,7 +125,7 @@ try {
     assert.deepEqual(JSON.parse(fs.readFileSync(capture)), { args: ['plugin', '--profile', profile, 'install'], home: f.home });
   });
 } finally {
-  // Resolve the exact fixture root before removing this test's temporary files.
+  // 先解析出确切的 fixture 根目录，再删除本测试的临时文件。
   assert.equal(path.dirname(path.resolve(sandbox)), path.resolve(os.tmpdir()));
   fs.rmSync(sandbox, { recursive: true, force: true });
 }

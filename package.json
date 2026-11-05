@@ -3,7 +3,7 @@
   "version": "0.2.1-r1",
   "private": true,
   "license": "MIT",
-  "description": "Bridge between SnowLuma (OneBot v11 / QQ) and DeepSeek Harness Web API: QQ messages become DSH agent prompts, agent replies go back to QQ. Targets the DSH Cookie-auth / slash-RPC / remote.mux protocol generation, so it deliberately names no DSH version here.",
+  "description": "SnowLuma（OneBot v11 / QQ）与 DeepSeek Harness Web API 之间的桥接：QQ 消息变成 DSH agent 的提示词，agent 的回复再发回 QQ。面向 DSH 的 Cookie 鉴权 / 斜杠 RPC / remote.mux 协议代际，因此这里刻意不写死 DSH 版本。",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"

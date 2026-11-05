@@ -26,7 +26,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 const PROFILE = process.argv[2] || 'web';
 
-// A profile is a directory name, never a path (same boundary as DSH itself).
+// profile 是目录名，永远不是路径（与 DSH 自身的边界一致）。
 if (PROFILE === '.' || PROFILE === '..' || PROFILE === 'node_modules'
     || /[\\/\x00-\x1f<>:"|?*]/.test(PROFILE) || /[. ]$/.test(PROFILE)) {
   fatal(`invalid profile name: ${JSON.stringify(PROFILE)}`);
@@ -156,8 +156,8 @@ function prepareCordisPatch() {
   const patchFile = path.join(profileDir, 'cordis.patch.yml');
   const original = fs.existsSync(patchFile) ? fs.readFileSync(patchFile, 'utf8') : '';
   const lines = original.replace(/^\uFEFF/, '').split(/\r?\n/);
-  // Repair only the historical invalid *root* [] followed by block operations.
-  // A nested [] or a line inside a literal scalar is user data and must survive.
+  // 只修复历史上的非法 *root* [] 后面接块操作的情况。
+  // 嵌套的 [] 或字面量标量里的一行属于用户数据，必须原样保留。
   const first = lines.findIndex((line) => line.trim() && !line.trimStart().startsWith('#'));
   if (first >= 0 && lines[first].trim() === '[]'
       && lines.slice(first + 1).some((line) => /^-\s/.test(line))) {
@@ -180,7 +180,7 @@ function prepareCordisPatch() {
       removed++;
       return false;
     });
-    // Retain shared insert parents and their selectors/other operation fields.
+    // 保留共享的 insert 父节点及其 selector 和其他操作字段。
     if (entries.length || Object.keys(operation).length > 1) kept.push({ ...operation, insert: entries });
   }
   const text = (kept.length ? `${yaml.dump(kept, { lineWidth: -1, noRefs: true })}\n` : '') + mcpEntries();
@@ -189,7 +189,7 @@ function prepareCordisPatch() {
 
 function patchCordis({ patchFile, original, text, removed }) {
   ensureDir(path.dirname(patchFile));
-  // Parsing/serialization normalizes formatting; keep the original text (including comments).
+  // 解析/序列化会规范化格式；因此保留原始文本（包括注释）。
   if (original && original !== text) {
     backupBeforeOverwrite(patchFile);
   }
@@ -326,8 +326,8 @@ function autoInstallProfileBundles() {
   }
   const windows = process.platform === 'win32';
   // Node cannot spawn npm's .cmd shim directly. Keep the shell command constant;
-  // the validated (no quotes/control chars) profile travels through one quoted
-  // environment expansion, with delayed expansion disabled to preserve '!'.
+  // 校验过的 profile（不含引号/控制字符）要经过一次带引号的环境变量
+  // 展开，并关闭延迟展开以保留 '!'。
   const cmd = windows ? (process.env.ComSpec || 'cmd.exe') : 'dsh';
   const args = windows
     ? ['/d', '/v:off', '/s', '/c', 'dsh.cmd plugin --profile "%QQ_BRIDGE_SETUP_PROFILE%" install']
@@ -351,7 +351,7 @@ function autoInstallProfileBundles() {
   }
 }
 
-// Validate the existing YAML before changing any presets or configuration.
+// 在改动任何 preset 或配置之前，先校验现有 YAML。
 const cordisPatch = prepareCordisPatch();
 regeneratePresetPatches();
 patchCordis(cordisPatch);

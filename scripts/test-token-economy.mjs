@@ -1,5 +1,5 @@
-// Exercise real bridge HTTP handlers and prompt delivery with isolated files,
-// fixture-only QQ/DSH peers, and no production process or credentials.
+// 用隔离文件、纯 fixture 的 QQ/DSH peer 执行真实 bridge HTTP 处理与提示词投递；
+// 不涉及生产进程或凭据。
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { bridgeHarness } from './audit-bridge-harness.mjs';
@@ -237,8 +237,8 @@ await test('combined close respects the separate mark-read and wake-config tool 
   append('protected by tool flags');
   await request('unread');
   h.cfg.socialV2.tools.markRead = false;
-  // Closing is one action: with markRead off the watermark is ignored, not fatal, so
-  // the wake config still lands and the unread messages stay pending.
+  // 收尾是一个动作：markRead 关闭时水位会被忽略，而不是致命错误，
+  // 因此唤醒配置仍然落地，未读消息继续保持待处理。
   const ignoredCursor = await request('wake-config', { body: { throughSeq: 1, config: ACTIVE } });
   assert.equal(ignoredCursor.status, 200, 'a disabled markRead must not fail the closing call');
   assert.equal(ignoredCursor.data.markedCount, 0);
@@ -330,8 +330,8 @@ await test('an in-flight wait rechecks paused, feature, tool and allowlist permi
 
 await test('oversized first stored unread remains intact and cannot be skipped by the snapshot', async ({ h, st, request, append }) => {
   h.cfg.socialV2.context.wakeMaxChars = 500;
-  // Existing bridge storage keeps head/tail excerpts. Distinct long excerpts
-  // exceed this snapshot budget and must not be truncated a second time.
+  // 既有 bridge 存储保留 head/tail 摘录。不同的长摘录会超出这份快照预算，
+  // 且不得被二次截断。
   const long = '消息前半部分'.repeat(100) + '消息后半部分'.repeat(100);
   append(long); append('small but newer');
   const storedBefore = plain(st.unread[0]);
@@ -546,9 +546,9 @@ await test('an evicted unread window cannot drag the acknowledged watermark back
   assert.equal(read.data.readThroughSeq, 5);
   assert.equal((await request('mark-read', { body: { throughSeq: 5 } })).status, 200);
   assert.equal(st.lastReadThroughSeq, 5, 'the acknowledged watermark is persisted');
-  // A burst pushes the retained unread window entirely above the watermark, so the
-  // earliest buffered seq is no longer through+1. The watermark is a floor: it must
-  // never be reported as 0 just because the buffer evicted the seqs that proved it.
+  // 一次爆发会把保留的未读窗口整体推到水位之上，于是最早的缓冲 seq 不再
+  // 等于 through+1。水位是下限：绝不能因为缓冲区淘汰了证明它的 seq，
+  // 就把它报成 0。
   for (let i = 6; i <= 11; i++) append(`burst ${i}`);
   assert.deepEqual(seqs(st.unread), [7, 8, 9, 10, 11], 'older unread was evicted by unreadLimit');
   const after = await request('unread', { query: '&limit=5&afterSeq=5' });
@@ -569,8 +569,8 @@ await test('a plain query cannot lower the persisted watermark below what was al
   assert.equal(first.data.readThroughSeq, 3);
   assert.equal((await request('mark-read', { body: { throughSeq: 3 } })).status, 200);
   assert.equal(st.lastReadThroughSeq, 3);
-  // A burst evicts everything that proved the watermark. The watermark is a floor, so
-  // every later report must still start from 3 -- never from 0.
+  // 一次爆发淘汰了所有能证明水位的 seq。水位是下限，所以之后每次报告
+  // 仍必须从 3 开始 —— 绝不能从 0 开始。
   for (let i = 4; i <= 6; i++) append(`burst ${i}`);
   assert.deepEqual(seqs(st.unread), [4, 5, 6]);
   const state = h.getSocialV2State(KEY);
@@ -592,15 +592,14 @@ await test('a displayed page extends the watermark across an eviction gap it can
   assert.equal(early.data.readThroughSeq, 2);
   for (let i = 3; i <= 6; i++) append(`burst ${i}`);
   assert.deepEqual(seqs(st.unread), [3, 4, 5, 6], 'nothing was evicted yet');
-  // seq 3 is still pending: a cursor for it must not become acceptable just because a
-  // later page was displayed.
+  // seq 3 仍是待处理：不能仅仅因为后面某页展示过，它的游标就变得可接受。
   assert.equal((await request('mark-read', { body: { throughSeq: 4 } })).status, 400);
   assert.equal((await request('mark-read', { body: { throughSeq: 6 } })).status, 400);
   const page = await request('unread', { query: '&limit=2&afterSeq=2' });
   assert.deepEqual(seqs(page.data.messages), [3, 4]);
   assert.equal(page.data.messages.some((m) => m.seq === 3), true);
-  // With 3 and 4 displayed, the run from the floor 2 is unbroken: the cursor is 4, and
-  // seq 5,6 stay pending rather than being cleared by it.
+  // 3 和 4 都已展示时，从下限 2 开始的序列是连续的：游标为 4，
+  // seq 5、6 继续保持待处理，而不是被它清掉。
   assert.equal(page.data.readThroughSeq, 4);
   assert.equal((await request('mark-read', { body: { throughSeq: 4 } })).status, 200);
   assert.deepEqual(seqs(st.unread), [5, 6]);
@@ -611,8 +610,8 @@ await test('message detail reports truncation instead of passing a preview off a
   const short = await request('message-detail', { query: '&messageId=1' });
   assert.equal(short.status, 200);
   assert.equal(short.data.info.textTruncated, false, 'a short message is not truncated');
-  // Bridge storage keeps a 200-character head/tail preview; the detail view shows the
-  // same preview and must say so rather than implying it holds the whole message.
+  // bridge 存储保留 200 字的 head/tail 预览；详情视图展示的是同一份预览，
+  // 必须如实说明，而不是暗示它持有整条消息。
   append('长'.repeat(400));
   const long = await request('message-detail', { query: '&messageId=2' });
   assert.equal(long.status, 200);

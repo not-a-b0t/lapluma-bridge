@@ -5116,8 +5116,8 @@ async function main() {
             return;
           }
           const st = getSocialV2State(key);
-          // Preserve the old tail read by default; cursor paging lets a backlog
-          // larger than one response be read completely, even outside recent.
+          // 默认保留旧的「尾部读取」行为；带游标分页则能把一次响应装不下的积压
+          // 完整读完，即使这些消息已经不在 recent 窗口里。
           const messages = afterSeq === null ? st.unread.slice(-limit)
             : st.unread.filter((m) => Number.isSafeInteger(m.seq) && m.seq > afterSeq).slice(0, limit);
           const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
@@ -5191,7 +5191,7 @@ async function main() {
           if (req.headers['x-agent-token'] && !v2ToolEnabled('setWakeConfig')) { sendJson({ ok: false, error: '工具未启用：qq_set_wake_config' }, 403); return; }
           const st = getSocialV2State(key);
           const throughSeq = requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
-          // Preserve the deployed behavior: with markRead disabled, update wake configuration only.
+          // 保持线上行为：markRead 关闭时只更新唤醒配置。
           const acknowledgeOnClose = throughSeq !== null && v2ToolEnabled('markRead');
           const input = body.config && typeof body.config === 'object' && !Array.isArray(body.config) ? body.config : {};
           const current = st.wakeConfig;
@@ -6549,8 +6549,8 @@ async function main() {
             st.pendingWakeTimer = null;
           }
           cancelReplyCheckV2(key); // AI 正在主动等待，取消回复检查定时器避免重复唤醒
-          // A reply wait must also include messages received while the model
-          // was reading/thinking after its snapshot, before this HTTP request.
+          // 回复等待还必须覆盖模型在快照之后、这次 HTTP 请求之前读/想期间
+          // 收到的消息。
           const requestSeq = st.lastUnreadSeq || 0;
           const baseline = replyWait && (v2ToolEnabled('getUnread') || v2ToolEnabled('getRecent')) ? readThroughSeqV2(st) : requestSeq;
           const start = Date.now();
@@ -6565,8 +6565,8 @@ async function main() {
             };
             lastNewAt = incomingAt();
             let observedSeq = st.lastUnreadSeq || 0;
-            // Batch delay and model reading time already count towards quiet.
-            // New arrivals restart quiet, but timeoutMs remains a hard budget.
+            // 批量延迟与模型阅读时间已经计入静默时长。
+            // 新消息会重置静默计时，但 timeoutMs 仍是硬预算。
             while (!aborted && Date.now() - start < timeoutMs) {
               if ((st.lastUnreadSeq || 0) !== observedSeq) {
                 observedSeq = st.lastUnreadSeq || 0;
@@ -6576,8 +6576,8 @@ async function main() {
               if (remaining <= 0) break;
               await sleep(Math.max(1, Math.min(100, remaining, timeoutMs - (Date.now() - start))));
             }
-            // A message may arrive during the final sleep, exactly at timeout.
-            // Its timestamp must still invalidate the previous quiet window.
+            // 消息可能在最后一次 sleep 期间、恰好在超时点到达。
+            // 它的时间戳仍必须让上一段静默窗口失效。
             lastNewAt = incomingAt();
             arrived = (st.lastUnreadSeq || 0) > baseline;
           } else while (Date.now() - start < timeoutMs && !aborted) {
@@ -6642,10 +6642,10 @@ async function main() {
             st.preSleepWaitAccumMs = 0;
           }
           if (!replyWait) saveSocialV2State();
-          // Each buffer is governed by its own tool switch: the unread buffer by
-          // getUnread, the recent buffer by getRecent. A disabled switch must not leak
-          // through either newMessages or the watermark, so the buffer is dropped
-          // before arrival is judged -- not filtered afterwards.
+          // 每个缓冲区各自由对应的工具开关控制：未读缓冲区看 getUnread，
+          // recent 缓冲区看 getRecent。被关闭的开关不能通过 newMessages 或
+          // 水位泄漏，所以缓冲区要在判断「是否有新消息」之前就丢掉 —— 而不是
+          // 事后再过滤。
           const history = replyWait
             ? [...(v2ToolEnabled('getUnread') ? st.unread : []),
               ...(v2ToolEnabled('getRecent') ? st.recentMessages : [])]
@@ -6672,8 +6672,8 @@ async function main() {
           const waitCap = Math.min(50, Math.max(12, Number(cfg.socialV2?.context?.unreadLimit) || 30));
           const pending = fullPending.length > waitCap ? fullPending.slice(0, waitCap) : fullPending;
           const pendingTruncated = fullPending.length > pending.length;
-          // `arrived` is recomputed against what this request may actually hand over,
-          // so a suppressed buffer cannot report an arrival it is not allowed to show.
+          // `arrived` 会按这次请求实际能交出的内容重新计算，这样被抑制的缓冲区
+          // 就无法报告一个它无权展示的到达。
           const newMessages = replyWait ? pending : (arrived ? pending : []);
           const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, newMessages) : readThroughSeqV2(st);
           const lastNew = newMessages.length ? newMessages[newMessages.length - 1]
@@ -6696,8 +6696,8 @@ async function main() {
             preSleepWaitObserved: !replyWait && !!st.preSleepWaitObservedAt,
             // 补发被上限截断时告诉模型「还有更老的没给」，它才知道要用 unread(afterSeq=readThroughSeq) 续读。
             ...(pendingTruncated ? { partial: true } : {}),
-            // A reply check has no sleep countdown; showing one here suggests
-            // the model should complete sleep observation before its first reply.
+            // 回复检查没有睡眠倒计时；在这里展示它，会暗示模型应该在首次回复前
+            // 完成睡眠观察。
             ...(!replyWait ? { preSleepWaitMs, preSleepWaitRemainingMs: preSleepRemainingMs } : {}),
             // ── 直接说「现在能不能收尾、该怎么收」 ────────────────────────────
             //
@@ -8696,8 +8696,8 @@ async function main() {
       try {
         const st = getSocialV2State(key);
         if (st) {
-          // Unread can outlive the recent window. Compact model views retain
-          // handles instead of transport URLs, so both buffers must resolve.
+          // 未读可能比 recent 窗口活得更久。模型视图只保留精简句柄而不是传输 URL，
+          // 所以两个缓冲区都必须能解析出来。
           for (const messages of [st.recentMessages, st.unread]) {
             const found = (Array.isArray(messages) ? messages : []).find((m) => m && (String(m.messageId || '') === refStr || String(m.seq || '') === refStr));
             if (found && Array.isArray(found.media) && found.media.length) return found.media;
@@ -9992,8 +9992,8 @@ async function main() {
   // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptQueues 串行队列）。
   async function deliverPromptNow(key, promptText, opts = {}) {
     if (!isSessionAllowedInCurrentMode(key)) throw new Error(`当前模式不允许会话 ${key}`);
-    // Recheck queued wakes at dispatch time: no model call while paused/disabled
-    // and no reserved2 prompt leaking into an ordinary chat after a mode switch.
+    // 派发时重新检查排队的唤醒：暂停/关闭时绝不调用模型，
+    // 模式切换后也不让 reserved2 的提示词泄漏进普通聊天。
     const wakeBlocked = () => opts.wakeReason && (currentMode !== 'reserved2' || socialV2.paused || cfg.socialV2?.enabled === false);
     const skipWake = () => {
       pendingWakeKeys.delete(key);
@@ -10026,8 +10026,8 @@ async function main() {
     let wakeSnapshot;
     if (opts.wakeReason) {
       if (wakeBlocked()) return skipWake();
-      // Build only after session creation: retries may rotate the token, and an
-      // offline queue may have received more messages since this wake was queued.
+      // 只在会话创建之后再构建：重试可能轮换 token，且离线队列在本次唤醒排队后
+      // 可能又收到了更多消息。
       wakeState = getSocialV2State(key);
       wakeToken = wakeState.agentToken;
       promptText = buildWakePromptV2(key, opts.wakeReason);
@@ -10061,8 +10061,8 @@ async function main() {
     if (wakeSnapshot && isCurrentSession(key, sessionId)
         && socialV2.conversations.get(canonicalV2Key(key)) === wakeState
         && wakeState.agentToken === wakeToken) {
-      // Acceptance grants visibility, never acknowledgement. New arrivals and
-      // rejected/stale deliveries must not be cleared by an old cursor.
+      // 被接受只授予可见性，绝不等于确认已读。新到达的消息与
+      // 被拒绝/过期的投递，都不能被旧游标清掉。
       noteModelMessagesV2(wakeState, [...wakeSnapshot.messages, ...wakeSnapshot.recent]);
     }
     if (accepted.result.value.command?.text && !opts.silent && currentMode !== 'reserved2') {
@@ -11072,8 +11072,8 @@ async function main() {
     return null;
   }
 
-  // Only messages actually offered to the model authorize cursor-based acknowledgement.
-  // Keep this receipt in memory: after a restart the model must fetch unread again.
+  // 只有真正交给模型看过的消息才授权基于游标的确认。
+  // 这份回执只留在内存里：重启后模型必须重新拉取未读。
   function readThroughSeqV2(st, additional = []) {
     const seen = new Set(st.modelSeenSeqs || []);
     for (const msg of additional) if (Number.isSafeInteger(msg?.seq) && msg.seq > 0) seen.add(msg.seq);
@@ -11081,17 +11081,16 @@ async function main() {
     const lowestBuffered = seqs.length ? Math.min(...seqs) : Infinity;
     const lastUnread = Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0;
     let through = Number.isSafeInteger(st.lastReadThroughSeq) ? st.lastReadThroughSeq : 0;
-    // A seq may be reached only when it was offered to the model, or when the buffer
-    // no longer holds it at all (evicted by unreadLimit, so it can never be displayed
-    // again). Scoping the skip to the real buffer range is what keeps this from ever
-    // stepping over a still-pending message.
+    // 只有在该 seq 交给过模型、或缓冲区已完全不再持有它时（被 unreadLimit 淘汰，
+    // 因此永远不可能再展示）才允许推进到它。把跳过范围限定在真实缓冲区内，
+    // 才能保证永远不会跨过一条仍待处理的消息。
     const reachable = (seq) => seen.has(seq) || (seq < lowestBuffered && seq <= lastUnread);
     while (through < lastUnread && reachable(through + 1)) through += 1;
     return through;
   }
 
   function noteModelMessagesV2(st, messages) {
-    // Bound receipts by the actual unread buffer; historical/self messages need no receipt.
+    // 回执以真实未读缓冲区为界；历史消息与自己的消息不需要回执。
     const unread = new Set(st.unread.map((m) => m.seq));
     st.modelSeenSeqs = new Set([...st.modelSeenSeqs || []].filter((seq) => unread.has(seq)));
     for (const msg of messages) {
@@ -11115,7 +11114,7 @@ async function main() {
   function acknowledgeMessagesV2(st, throughSeq) {
     const before = st.unread.length;
     if (throughSeq === null) {
-      // Compatibility for console actions and old presets; new agents pass a cursor.
+      // 兼容控制台操作与旧 preset；新的 agent 会传游标。
       st.unread = [];
       st.lastReadThroughSeq = st.lastUnreadSeq;
     } else {
@@ -11298,7 +11297,7 @@ async function main() {
       return false;
     };
     if (v2ToolEnabled('getUnread')) {
-      // Oldest unread first: a budget cutoff must not silently acknowledge unseen messages.
+      // 最早未读优先：预算截断绝不能静默确认掉没展示过的消息。
       for (const msg of st.unread.slice(0, maxUnread)) if (!tryAdd('messages', msg)) break;
     }
     if (v2ToolEnabled('getRecent') && maxRecent > 0) {
@@ -11513,8 +11512,8 @@ async function main() {
       st.rateLimitRetryTimer = null;
       log(`[reserved2] 用户直接唤醒接管，取消排队中的自主唤醒重试 ${key}（${reason}）`);
     }
-    // Only a real new wake resets observation; skipped/busy candidates must
-    // preserve the current turn's progress through its required wait window.
+    // 只有真正的新唤醒才重置观察；被跳过/忙碌的候选必须保留当前回合
+    // 已走完的所需等待进度。
     st.preSleepWaitSatisfiedAt = 0;
     st.preSleepWaitObservedAt = 0;
     st.preSleepWaitAccumMs = 0;

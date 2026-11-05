@@ -1,4 +1,4 @@
-// Safe audit suite: fixtures and mocks only, never production QQ/DSH.
+// 安全的审计套件：只用 fixture 与 mock，绝不接触生产 QQ/DSH。
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';

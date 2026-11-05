@@ -650,6 +650,9 @@ await test('R23 群名片才算叫名字；登录昵称是 DeepSeek 外号时不
     h.setSelfIdentity('大肥鱼', '999');
     assert.equal(h.selfCallNames('private', '123').length, 0, '纯外号登录昵称不能作为裸称呼');
     const st = h.getSocialV2State('group:456');
+    // 本条只验证「模型外号不算叫名字」。默认唤醒配置里的 probability 触发是随机的
+    // （0.05），会让断言偶尔命中 'probability' 而假红 —— 这里显式关掉随机项。
+    st.wakeConfig.triggers.probability = 0;
     const event = (text, selfId = '999') => ({ self_id: selfId, group_id: '456', user_id: '111', message: [{ type: 'text', data: { text } }] });
     for (const text of ['大肥鱼在吗', '小鲸鱼是不是模型', '深海大肥鱼好看吗']) {
       assert.equal(

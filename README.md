@@ -219,6 +219,18 @@ npm start          # 或双击 start.bat（守护模式：崩溃自动重启，�
 - **重启 DSH 通常不需要动桥接**：每 5 秒探活，DSH 不可用期间收到的 QQ 消息在桥接进程内排队（最多 50 条/会话，满后丢最旧项），恢复后尝试补投。桥接进程退出会丢失内存队列；断线期间已经结束的回复暂不保证补发。
 - 修改 `config.json` / `roles/` / `state/current-role.json` 后重启桥接生效；修改 `dsh/agent-presets/`（改完要跑 `node scripts/build-agent-preset-patches.mjs` 重新生成 bundle patch）或 MCP 配置后重启 DSH 生效
 
+### 服务器部署（Linux / systemd）
+
+本机 Windows 继续用 `start.bat`。要长期跑在 Linux 服务器上时：
+
+- 跟着 **[docs/guides/SERVER_DEPLOY.md](docs/guides/SERVER_DEPLOY.md)** 走：systemd 托管（崩溃自动拉起）、
+  配置与运行数据放到仓库外、上线前自检、升级与回滚、安全清单；
+- 配置层已抽到 [`src/bridge-config.js`](src/bridge-config.js)：不设任何环境变量时行为与本机版完全一致；
+  设 `QQ_BRIDGE_CONFIG` / `QQ_BRIDGE_STATE_DIR` 即可把 `config.json` 与 `state/` 指到仓库外；
+- 上线前在服务器上跑 `node scripts/preflight-server.mjs`（只读、不打印令牌）；
+- ⚠️ SnowLuma 是 Windows 原生程序，桥接只连它、不部署它。Linux 服务器 + 远端 SnowLuma 的
+  token 前提见部署文档 §5；旧 Windows 线上目录的 watchdog 不适用于服务器版。
+
 日志示例：
 
 ```
@@ -263,6 +275,7 @@ qq-bridge/
   config.example.json   # 配置模板（脱敏占位符；真实 config.json 不入库）
   fast-persona.md       # 快速通道人设，由 roles/羽毛笔.md 生成（node scripts/build-fast-persona.mjs）
   node.cmd / start.bat / restart.bat   # Windows 启动器（start.bat 通过 node.cmd 调 node）
+  deploy/               # 服务器部署：systemd 单元 + 环境变量模板（说明见 docs/guides/SERVER_DEPLOY.md）
   docs/
     README.md           # 文档索引（每篇一句话 + 是否仍然有效 + 是否公开）
     FOLDER_MAP.md       # 目录地图与 scripts/ 命名约定
@@ -273,7 +286,7 @@ qq-bridge/
   plugins/
     qq-mode-console/    # DSH 插件：注册 qq-mode 设置命名空间（仅 host 半，UI 卡片未实现）
     qq-agent-presets/   # 生成的 preset patch + qq-tool-restrict 的唯一权威实现
-  src/                  # 桥接内核：bridge.js 主程序、DSH 客户端、3 个 MCP server、共享库（core/ 另有可单测模块）
+  src/                  # 桥接内核：bridge.js 主程序、bridge-config.js 配置层、DSH 客户端、3 个 MCP server、共享库（core/ 另有可单测模块）
   public/console.html   # 本地控制台前端（127.0.0.1:3100）
   roles/                # 人格卡（羽毛笔 / 大肥鱼 / 傲娇助手）+ refs/ 参考图
   exports/              # scripts/export-role-card-txt.mjs 生成的人格卡纯文本
@@ -298,16 +311,25 @@ qq-bridge/
 > node voice-gui.mjs            # 图形界面（本地小服务 + 浏览器 UI）
 > ```
 >
-> 🎵 **训练出来的翻唱怎么进语音库 / 歌单**：成品按 `羽毛笔-翻唱-<歌名>.mp3` 放进语音库目录
-> （`audio/`，或配置项 `socialV2.voice.dir` 指向的目录）即可；提示词里的【能唱的歌】由桥接
-> **每次扫描语音库自动生成**，新歌不需要改人格卡或提示词。训练脚本收尾时用一条命令完成
-> 规范命名、入库和（可选）同步线上：
+> 🎵 **训练出来的翻唱怎么进语音库 / 歌单**：成品按分类放进语音库目录
+> （`audio/`，或配置项 `socialV2.voice.dir` 指向的目录）——翻唱用
+> `羽毛笔-翻唱-<歌名>.mp3`，纯音乐用 `纯音乐-<歌名>.mp3`（压缩包风格的
+> `<歌名>(纯音乐).mp3` 也认）；提示词里的【能唱的歌】由桥接**每次扫描语音库自动生成**，
+> 按「翻唱 / 纯音乐」分组，新歌不需要改人格卡或提示词。歌手可选，写进语音库的
+> `歌曲信息.json` 后就能按歌手点歌。训练脚本收尾时用一条命令完成
+> 规范命名、分类、入库和（可选）同步线上：
 >
 > ```bash
 > node scripts/publish-song.mjs out/羽毛笔-翻唱-群青.mp3
+> node scripts/publish-song.mjs out/纯音乐-光州小曲.mp3 --category 纯音乐
+> node scripts/publish-song.mjs out/羽毛笔-翻唱-晴天.mp3 --singer 周杰伦
 > node scripts/publish-song.mjs out/羽毛笔-翻唱-群青.mp3 \
 >   --remote user@host:/远端/语音库/audio --ssh-key ~/.ssh/key
 > ```
+>
+> 旧歌想补歌手，直接编辑语音库里的 `歌曲信息.json`（键是歌名）：
+> `{"version":1,"songs":{"晴天":{"singer":"周杰伦"}}}`；没有记录的歌手不影响点歌，
+> 模型会按自己的常识先从名单里挑歌名。
 >
 > 🕒 **想让它实时同步、不用每次记着敲命令**：跑曲库同步守护，新成曲一出现就入库并 scp 到线上
 > （默认每 2 秒扫一次；`--watch` 可重复，直接指向训练成品目录，成品会先按规范名入库）：

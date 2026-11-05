@@ -18,7 +18,10 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const CONFIG = path.join(ROOT, 'config.json');
+// 服务器部署可用 QQ_BRIDGE_CONFIG 把配置放到仓库外；这里与 bridge.js 的解析保持一致。
+const CONFIG = process.env.QQ_BRIDGE_CONFIG
+  ? path.resolve(ROOT, process.env.QQ_BRIDGE_CONFIG)
+  : path.join(ROOT, 'config.json');
 
 const argv = process.argv.slice(2);
 const QUIET = argv.includes('--quiet');

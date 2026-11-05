@@ -15,6 +15,11 @@ const tests = [
   // scripts/test-dsh-session-retire.mjs）。
   'test-dsh-inbox-projection.mjs',
   'test-md-to-plain.mjs', 'test-slang-learn.mjs', 'test-mux-reconnect.mjs',
+  // 配置层（src/bridge-config.js）：部署路径覆盖、JSON 原子回写、旧配置兼容。
+  // 结构整理后 bridge.js 的默认值/归一逻辑搬到这里，必须有独立回归。
+  'test-bridge-config.mjs',
+  // 服务器部署材料（systemd 单元 / 环境变量 / 文档 / 代码路径解析）的一致性。
+  'test-server-deploy.mjs',
   'test-token-economy.mjs', 'test-qq-model-view.mjs', 'test-qq-preset-contract.mjs',
   'test-reply-wait.mjs', 'test-preset-prompt.mjs', 'test-role-card.mjs',
   // 体检修复回归：无令牌智能体调用面、send-burst 失败回滚、唤醒限频重试、

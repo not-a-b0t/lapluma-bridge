@@ -24,7 +24,7 @@ DSH/                         ← 工作区根（不是仓库根）
 
 | 目录 | 作用 | 能不能删/动 |
 | --- | --- | --- |
-| `src/` | **桥接内核**：主程序、DSH 客户端、三个 MCP server、黑话/表情/语音共享库；`core/` 放可独立单测的会话路由 | 不能动。`bridge.js` 是主程序（约 10,400 行，QSH 计划拆分）；`voice-core.js` 与 `snowluma-conn.js` 是**独立工具也在用的单一实现**。历史模块是 `.js`、新模块与单测是 `.mjs`；备份文件（`bridge.js.bak-*`）不再入库 |
+| `src/` | **桥接内核**：主程序、配置层、DSH 客户端、三个 MCP server、黑话/表情/语音共享库；`core/` 放可独立单测的会话路由 | 不能动。`bridge.js` 是主程序（约 1.27 万行；配置/JSON/模式归一已抽到 `bridge-config.js`，`main()` 仍待继续拆分）；`voice-core.js` 与 `snowluma-conn.js` 是**独立工具也在用的单一实现**。历史模块是 `.js`、新模块与单测是 `.mjs`；备份文件（`bridge.js.bak-*`）不再入库 |
 | `scripts/` | 测试 / 探针 / 运维脚本（见第二节命名约定） | 测试脚本不能删；`cleanup-*` / `fix-*` / `patch-*` / `diag-*` 多为历史遗留（且大多被 `.gitignore` 排除，只在本机） |
 | `dsh/` | 要装进 DSH 的东西：`agent-presets/qq-chat`、`agent-presets/qq-chat-v2`（preset 的**权威源**，含工具白名单 `qq-tool-restrict.mjs` 的 re-export 壳）。DSH 0.1.7 起 preset 以 bundle patch 形式安装，patch 由 `scripts/build-agent-preset-patches.mjs` 从这里的源生成到 `plugins/qq-agent-presets/presets/` | 改 preset 会影响所有人设行为；改完必须重新生成 patch |
 | `plugins/` | DSH 插件：`qq-mode-console`（暴露 `qq-mode` 设置命名空间；**只有 host 半**，浏览器 UI 卡片未实现）、`qq-agent-presets`（生成两个 preset 行 + 携带唯一的 `qq-tool-restrict` 权威实现） | 改了要重装/重启 DSH |
@@ -34,6 +34,7 @@ DSH/                         ← 工作区根（不是仓库根）
 | `exports/` | `scripts/export-role-card-txt.mjs` 生成的人格卡纯文本（按日期分文件） | 生成物，可随时重跑；别手改 |
 | `fast-persona.md`（根文件） | 快速通道人设，由 `roles/羽毛笔.md` 生成 | 生成物，改人设请改 `roles/` 后重跑 `build-fast-persona.mjs` |
 | `node.cmd` / `start.bat` / `restart.bat` / `sync-songs.cmd` | Windows 启动器：node 查找 shim、带看门狗的重启循环、按锁文件/进程安全重启、曲库实时同步守护 | 运维入口，改前先读脚本注释 |
+| `deploy/` | **服务器部署**：`qq-bridge.service`（systemd）+ `qq-bridge.env.example`（`QQ_BRIDGE_CONFIG` / `QQ_BRIDGE_STATE_DIR`）。部署步骤见 [guides/SERVER_DEPLOY.md](guides/SERVER_DEPLOY.md) | 服务器版入口，改路径/权限前先对照文档 |
 | `audio/` | **语音库**（用户的真实音频）。桥接的 AI 语音工具只能发这里的文件；独立 `voice-tool` 默认也指向这里 | **用户文件，绝不删除/移动**（🏠 不入库） |
 | `state/` | **运行时数据**（会话映射、模式、角色、黑话库、日志、锁、令牌）。`.gitignore` 排除 | **用户数据，绝不删除/移动**（🏠 不入库） |
 | `docs/` | 全部文档，按用途分子目录（见第三节） | 见第三节 |
@@ -44,7 +45,7 @@ DSH/                         ← 工作区根（不是仓库根）
 
 ## 二、`scripts/` 命名约定
 
-脚本在 GitHub 上被跟踪的有 101 个文件（97 个 `.mjs` + 3 个 JSON 基线 + 1 个 HTML 基线，另有 `fixtures/` 目录）；
+脚本在 GitHub 上被跟踪的有 104 个文件（100 个 `.mjs` + 3 个 JSON 基线 + 1 个 HTML 基线，另有 `fixtures/` 目录）；
 本机工作树里还会多出一些被 `.gitignore` 排除的一次性脚本（见第四节）。按前缀区分用途：
 
 | 前缀 / 形态 | 含义 | 归宿 |
@@ -54,7 +55,7 @@ DSH/                         ← 工作区根（不是仓库根）
 | `test-audit-*.mjs` | test-audit 的子模块（`test-audit-bridge` / `-protocol` / `-security` / `-setup` 及其 `-helpers`/`-guards`），被上一个直接运行 | 保留 |
 | `test-console-ui.mjs` + `console-ui-*.json` / `console-ui-fixture.mjs` / `fixtures/` | 控制台**离线浏览器回归**与基线（`npm run test:console-ui` / `npm run preview:console`），说明见 [guides/CONSOLE-UI-TESTING.md](guides/CONSOLE-UI-TESTING.md) | 保留（基线只在后端契约真变时才重录） |
 | `send-*.mjs` | 面向 SnowLuma/QQ 的**真发送**小工具（`send-voice.mjs` 走桥接；`send-test-group.mjs` 发测试群） | 保留，但注意会真的发消息 |
-| `publish-song.mjs` | **成曲发布**：把训练成品按 `羽毛笔-翻唱-<歌名>.mp3` 写进语音库（原子替换同名），可选 `--remote` 用 scp 同步到线上桥接的语音库；歌单由 `src/song-library.js` 扫描语音库生成，所以发布后无需改提示词 | 保留（训练流程收尾用） |
+| `publish-song.mjs` | **成曲发布**：把训练成品按分类命名（翻唱 `羽毛笔-翻唱-<歌名>.mp3`、纯音乐 `纯音乐-<歌名>.mp3`，压缩包风格 `<歌名>(纯音乐)` 也认）写进语音库（原子替换同名），`--singer` 记录歌手；可选 `--remote` 用 scp 同步到线上桥接的语音库；歌单由 `src/song-library.js` 扫描语音库生成，所以发布后无需改提示词 | 保留（训练流程收尾用） |
 | `sync-song-library.mjs` | **曲库实时同步守护**：默认只把语音库里新出现/变化的成曲 scp 到线上；`--watch` 指向训练成品目录时，新音频先按规范名入库再上传。处理记录在 `state/song-sync.json`，重启不重复；逻辑在 `src/song-sync.js` | 保留（本机训练机常驻，`sync-songs.cmd` 启动） |
 | `setup-*.mjs` | **安装/初始化**：把 preset、MCP 挂载写进目标设备的 DSH（`setup-dsh.mjs`，幂等） | 保留 |
 | `verify-*.mjs` | **一致性校验**：`verify-dsh-021-adaptation.mjs`（DSH 适配；`npm run verify:adaptation`）、`verify-persona-config.mjs`（人格配置） | 保留 |
@@ -69,6 +70,9 @@ DSH/                         ← 工作区根（不是仓库根）
 | `dsh-modules.mjs` | 小工具：按路径加载 DSH 安装内的模块 | 保留 |
 | `check-onebot-status.mjs` | 手工排查：查 OneBot 连通性 | 保留（运维常用） |
 | `check-bridge-marks.mjs` | **部署前检查**：新版 bridge.js 是否保留线上 watchdog 的 7 个补丁标记（尤其 agent 提示行 `[[AGENT]]`）。缺任一会被 watchdog 用 `bridge.golden.js` 整份回滚；用法 `node scripts/check-bridge-marks.mjs <候选文件>`，`test-bridge-marks.mjs` 是它的回归 | 保留（替换线上 bridge 前必跑） |
+| `preflight-server.mjs` | **服务器上线前自检**（只读、不打印令牌）：Node/依赖、配置可解析、state 与配置权限、白名单、控制台端口、DSH/SnowLuma 连通性、远端 SnowLuma 的 `followDiscoveredEndpoint`/`homeDir`、ffmpeg | 保留（`npm run preflight:server`，服务器部署前必跑） |
+| `test-bridge-config.mjs` | 配置层（`src/bridge-config.js`）单测：`QQ_BRIDGE_CONFIG`/`QQ_BRIDGE_STATE_DIR` 覆盖、JSON 原子回写、旧配置兼容与默认值；已进 `test:audit` | 保留（`npm run test:config`） |
+| `test-server-deploy.mjs` | 服务器部署材料一致性：systemd 单元 / 环境变量模板 / 部署文档 / `bridge.js` 路径解析四者必须同时成立；已进 `test:audit` | 保留 |
 | `patch-*.mjs` | **补丁**（含 `postinstall` 的 `patch-snowluma-sdk.mjs`：修 `@snowluma/sdk` 的 ESM 打包 bug） | `patch-snowluma-sdk.mjs` **必须保留**（postinstall 依赖）；其余见第四节 |
 | `cleanup-*.mjs` | **清理一次性残留**（probe 会话/工作区、测试会话） | 见第四节 |
 | `fix-*.mjs` | **一次性修复**（针对某次运行产生的脏数据） | 见第四节 |
@@ -84,7 +88,7 @@ DSH/                         ← 工作区根（不是仓库根）
 docs/
 ├── README.md     # 文档索引（每篇一句话 + 是否仍然有效 + 是否公开）  ← 先看这个
 ├── FOLDER_MAP.md # 本文件
-├── guides/       # 🔗 公开：DSH_SETUP / DSH_020、DSH_021 适配 / SECURITY_BASELINE / PRIVACY / TOKEN_USAGE_CONSOLE / CONSOLE-UI-TESTING / SVG_RENDER
+├── guides/       # 🔗 公开：DSH_SETUP / SERVER_DEPLOY / DSH_020、DSH_021 适配 / SECURITY_BASELINE / PRIVACY / TOKEN_USAGE_CONSOLE / CONSOLE-UI-TESTING / SVG_RENDER
 │                 # 🏠 仅本机：PROJECT_GUIDE.md / VOICE.md
 ├── reference/    # 🔗 公开：snowluma-tools.json（SnowLuma API 工具清单快照，维护 qq_* 工具时对照）
 ├── design/       # 🏠 仅本机：GEN2_SIMULATION_PLAN / SOCIAL_MODE_PLAN / DSH_QQ_TOOLS_PLAN / 真人语感策略

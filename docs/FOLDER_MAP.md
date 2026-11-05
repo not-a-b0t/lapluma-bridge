@@ -54,7 +54,7 @@ DSH/                         ← 工作区根（不是仓库根）
 | `test-audit-*.mjs` | test-audit 的子模块（`test-audit-bridge` / `-protocol` / `-security` / `-setup` 及其 `-helpers`/`-guards`），被上一个直接运行 | 保留 |
 | `test-console-ui.mjs` + `console-ui-*.json` / `console-ui-fixture.mjs` / `fixtures/` | 控制台**离线浏览器回归**与基线（`npm run test:console-ui` / `npm run preview:console`），说明见 [guides/CONSOLE-UI-TESTING.md](guides/CONSOLE-UI-TESTING.md) | 保留（基线只在后端契约真变时才重录） |
 | `send-*.mjs` | 面向 SnowLuma/QQ 的**真发送**小工具（`send-voice.mjs` 走桥接；`send-test-group.mjs` 发测试群） | 保留，但注意会真的发消息 |
-| `publish-song.mjs` | **成曲发布**：把训练成品按 `羽毛笔-翻唱-<歌名>.mp3` 写进语音库（原子替换同名），可选 `--remote` 用 scp 同步到线上桥接的语音库；歌单由 `src/song-library.js` 扫描语音库生成，所以发布后无需改提示词 | 保留（训练流程收尾用） |
+| `publish-song.mjs` | **成曲发布**：把训练成品按分类命名（翻唱 `羽毛笔-翻唱-<歌名>.mp3`、纯音乐 `纯音乐-<歌名>.mp3`，压缩包风格 `<歌名>(纯音乐)` 也认）写进语音库（原子替换同名），`--singer` 记录歌手；可选 `--remote` 用 scp 同步到线上桥接的语音库；歌单由 `src/song-library.js` 扫描语音库生成，所以发布后无需改提示词 | 保留（训练流程收尾用） |
 | `sync-song-library.mjs` | **曲库实时同步守护**：默认只把语音库里新出现/变化的成曲 scp 到线上；`--watch` 指向训练成品目录时，新音频先按规范名入库再上传。处理记录在 `state/song-sync.json`，重启不重复；逻辑在 `src/song-sync.js` | 保留（本机训练机常驻，`sync-songs.cmd` 启动） |
 | `setup-*.mjs` | **安装/初始化**：把 preset、MCP 挂载写进目标设备的 DSH（`setup-dsh.mjs`，幂等） | 保留 |
 | `verify-*.mjs` | **一致性校验**：`verify-dsh-021-adaptation.mjs`（DSH 适配；`npm run verify:adaptation`）、`verify-persona-config.mjs`（人格配置） | 保留 |

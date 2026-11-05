@@ -1,27 +1,38 @@
 // 歌单 / 语音库成曲回归（离线，纯函数 + 临时目录，不读生产 config、不发消息）。
 //
 // 背景：歌单以前写死在人格卡里，代码只认 `羽毛笔-RVC-*.mp3`；训练成品统一改成
-// `羽毛笔-翻唱-*.mp3` 后，语音库里有歌、歌单却是空的。本测试钉住：
-//   ① 规范名 / 历史前缀都能识别，同名优先规范名；
+// `羽毛笔-翻唱-*.mp3` / `纯音乐-*.mp3` 后，语音库里有歌、歌单却是空的。本测试钉住：
+//   ① 规范名 / 历史前缀 / 压缩包风格都能识别，同名优先规范名；
 //   ② 播放按实际文件路径取（不能靠歌名反推旧文件名）；
-//   ③ 发布脚本的入库函数按规范名原子写入，不越出语音库、不留下半个文件；
-//   ④ bridge.js 不再写死 RVC 前缀 / ROOT/audio。
+//   ③ 分类（翻唱 / 纯音乐）、随机、按歌手查找；
+//   ④ 发布脚本的入库函数按规范名原子写入，不越出语音库、不留下半个文件；
+//   ⑤ bridge.js 不再写死 RVC 前缀 / ROOT/audio，提示词按分类生成。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  INSTRUMENTAL_PREFIX,
+  SONG_CATEGORIES,
+  SONG_META_FILE,
   SONG_PREFIX,
   findLibrarySong,
+  groupLibrarySongs,
   inferSongTitle,
   installLibrarySong,
   listLibrarySongTitles,
   listLibrarySongs,
+  normalizeSongCategory,
   normalizeSongExt,
   normalizeSongTitle,
+  parseSongCategory,
+  parseSongFileName,
+  readSongMeta,
+  songCategoryFromFile,
   songFileName,
-  songTitleFromFile
+  songTitleFromFile,
+  writeSongMeta
 } from '../src/song-library.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -59,12 +70,14 @@ touch(library, `${SONG_PREFIX}兰亭序.wav`, 3000);
 touch(library, '羽毛笔-RVC-弱水三千.mp3', 4000);       // 只有历史前缀 → legacy
 touch(library, `${SONG_PREFIX}seeyouagain.mp3`, 5000);
 touch(library, `${SONG_PREFIX}雨爱.mp3`, 5500);
+touch(library, `${INSTRUMENTAL_PREFIX}光州小曲.mp3`, 5600); // 纯音乐也是可点播成品
+touch(library, '关羽之歌(纯音乐).mp3', 5700);           // 压缩包风格：<歌名>(纯音乐)
 touch(library, '羽毛笔-01-任命助理.mp3', 6000);        // 台词，不是歌
 touch(library, '原曲-晴天.mp3', 7000);                 // 原曲，不是成品
 touch(library, 'notes.txt', 8);
 touch(path.join(library, 'tts'), 'tts-20260101.mp3', 900); // 子目录里的临时合成不进歌单
 
-console.log('## 文件名识别');
+console.log('## 文件名识别与分类');
 {
   ok(songTitleFromFile('羽毛笔-翻唱-晴天.mp3') === '晴天', '规范名前缀');
   ok(songTitleFromFile('羽毛笔-RVC-弱水三千.MP3') === '弱水三千', '历史前缀 + 大小写扩展名');
@@ -73,25 +86,39 @@ console.log('## 文件名识别');
   ok(songTitleFromFile('羽毛笔-翻唱-晴天.txt') === null, '非音频不算成曲');
   ok(songTitleFromFile('羽毛笔-翻唱-.mp3') === null, '空歌名不算成曲');
 
+  ok(parseSongFileName('羽毛笔-翻唱-晴天.mp3')?.category === '翻唱', '规范名分类＝翻唱');
+  ok(songCategoryFromFile('羽毛笔-RVC-晴天.mp3') === '翻唱', '历史前缀分类＝翻唱');
+  ok(parseSongFileName('纯音乐-光州小曲.mp3')?.category === '纯音乐', '纯音乐前缀分类＝纯音乐');
+  const zip = parseSongFileName('光州小曲(纯音乐).mp3');
+  ok(zip?.title === '光州小曲' && zip?.category === '纯音乐' && zip?.zipStyle === true, '压缩包风格 (纯音乐) 可识别', JSON.stringify(zip));
+  ok(parseSongFileName('弱水三千(梨花飘落在你窗前).mp3') === null, '括号副标题不是分类标注，不算成品');
+  ok(parseSongFileName('光州小曲（纯音乐）.mp3')?.category === '纯音乐', '全角括号也认');
+  ok(parseSongCategory('伴奏') === '纯音乐', '口语「伴奏」归到纯音乐');
+  throws(() => normalizeSongCategory('摇滚'), /不认识的歌曲分类/, '未知分类被拒绝');
+
   ok(inferSongTitle('羽毛笔-翻唱-晴天.mp3') === '晴天', 'infer: 规范名');
   ok(inferSongTitle('羽毛笔-RVC-晴天.mp3') === '晴天', 'infer: 历史前缀');
+  ok(inferSongTitle('纯音乐-光州小曲.mp3') === '光州小曲', 'infer: 纯音乐前缀');
+  ok(inferSongTitle('光州小曲(纯音乐).mp3') === '光州小曲', 'infer: 压缩包风格');
   ok(inferSongTitle('羽毛笔-晴天.mp3') === '晴天', 'infer: 训练脚本的裸前缀');
   ok(inferSongTitle('晴天_conv.wav') === '晴天', 'infer: 去掉 _conv 中间产物后缀');
   ok(inferSongTitle('晴天-cover.mp3') === '晴天', 'infer: 去掉 -cover 后缀');
 
   ok(normalizeSongTitle('  羽毛笔-翻唱-  晴天  ') === '晴天', '规范歌名会剥前缀和空白');
+  ok(normalizeSongTitle('光州小曲(纯音乐)') === '光州小曲', '歌名会剥掉分类标注');
   ok(normalizeSongTitle('../../evil') === 'evil', '歌名里的路径分隔符被清掉');
   ok(normalizeSongTitle('a/b\\c:d*e?f') === 'a b c d e f', '路径 / Windows 保留字符被替换');
   throws(() => normalizeSongTitle('   '), /歌名不能为空/, '空歌名被拒绝');
   throws(() => normalizeSongTitle('x'.repeat(81)), /歌名太长/, '超长歌名被拒绝');
 
-  ok(songFileName('晴天') === '羽毛笔-翻唱-晴天.mp3', 'songFileName 默认 mp3');
+  ok(songFileName('晴天') === '羽毛笔-翻唱-晴天.mp3', 'songFileName 默认翻唱 + mp3');
   ok(songFileName('晴天', 'wav') === '羽毛笔-翻唱-晴天.wav', 'songFileName 接受无点扩展名');
+  ok(songFileName('光州小曲', 'mp3', '纯音乐') === '纯音乐-光州小曲.mp3', 'songFileName 按分类取前缀');
   ok(normalizeSongExt('.MP3') === '.mp3', '扩展名大小写归一');
   throws(() => normalizeSongExt('.exe'), /只接受常见音频格式/, '非音频扩展名被拒绝');
 }
 
-console.log('## 扫描歌单');
+console.log('## 扫描歌单（分类 / 去重 / 排序）');
 {
   const songs = listLibrarySongs(library);
   const titles = songs.map((song) => song.title);
@@ -105,11 +132,21 @@ console.log('## 扫描歌单');
   ok(qing?.legacy === false, '规范名条目标记 legacy=false');
   ok(songs.find((song) => song.title === '弱水三千')?.legacy === true, '只有历史前缀时 legacy=true');
   ok(!songs.some((song) => song.path.includes(`${path.sep}tts${path.sep}`)), 'tts/ 子目录不进歌单');
-  ok(titles.join('|') === [...titles].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')).join('|'), '歌单按歌名稳定排序');
+
+  const instrumental = songs.find((song) => song.title === '光州小曲');
+  ok(instrumental?.category === '纯音乐' && path.basename(instrumental.path) === '纯音乐-光州小曲.mp3',
+    '纯音乐进歌单且分类正确', path.basename(instrumental?.path ?? ''));
+  const guanyu = songs.find((song) => song.title === '关羽之歌');
+  ok(guanyu?.category === '纯音乐' && guanyu?.zipStyle === true, '压缩包风格纯音乐进歌单');
+
+  const groups = groupLibrarySongs(songs);
+  ok(groups.map((group) => group.category).join('|') === SONG_CATEGORIES.join('|'), '分组顺序固定为翻唱→纯音乐');
+  ok(groups.find((group) => group.category === '翻唱')?.songs.length === 5, '翻唱组数量正确');
+  ok(groups.find((group) => group.category === '纯音乐')?.songs.length === 2, '纯音乐组数量正确');
   ok(listLibrarySongTitles(path.join(tmp, 'missing')).length === 0, '目录不存在时歌单为空');
 }
 
-console.log('## 按歌名查找（播放）');
+console.log('## 按歌名 / 分类 / 歌手查找（播放）');
 {
   ok(findLibrarySong(library, '晴天')?.path === canonicalQing, '精确匹配');
   ok(findLibrarySong(library, '晴天|歌词')?.path === canonicalQing, '忽略 sing: 后面的歌词部分');
@@ -120,6 +157,23 @@ console.log('## 按歌名查找（播放）');
   ok(findLibrarySong(library, '雨')?.title === '雨爱', '部分歌名取最短命中（雨 → 雨爱）');
   ok(findLibrarySong(library, '不存在的歌') === null, '找不到时返回 null');
   ok(findLibrarySong(library, '') === null, '空查询返回 null');
+
+  const first = { random: () => 0 };
+  const any = findLibrarySong(library, '随机', first);
+  ok(any && any.category === '翻唱', '「随机」在全部分类里随机（至少能返回一首）', any?.title);
+  ok(findLibrarySong(library, '来一首', first)?.title != null, '「来一首」也走随机');
+  ok(findLibrarySong(library, '随机播放', first)?.title != null, '「随机播放」也走随机');
+  ok(findLibrarySong(library, '纯音乐', first)?.category === '纯音乐', '「纯音乐」只在纯音乐里随机');
+  ok(findLibrarySong(library, '随机:翻唱', first)?.category === '翻唱', '「随机:翻唱」只在翻唱里随机');
+  ok(findLibrarySong(library, '唱一首翻唱', first)?.category === '翻唱', '「唱一首翻唱」按分类随机');
+
+  writeSongMeta(library, '晴天', { singer: '周杰伦' });
+  ok(readSongMeta(library)['晴天']?.singer === '周杰伦', '歌手写入歌曲信息.json');
+  ok(findLibrarySong(library, '周杰伦', first)?.title === '晴天', '按歌手点歌');
+  ok(findLibrarySong(library, '唱周杰伦的', first)?.title === '晴天', '「唱周杰伦的」也能解析到歌手的歌');
+  ok(findLibrarySong(library, '周杰伦的歌', first)?.title === '晴天', '「周杰伦的歌」也能解析');
+  ok(fs.existsSync(path.join(library, SONG_META_FILE)), '歌曲信息.json 在语音库目录');
+  ok(!listLibrarySongs(library).some((song) => song.title === SONG_META_FILE), '元数据文件不会被当成歌');
 }
 
 console.log('## 发布入库');
@@ -140,6 +194,17 @@ console.log('## 发布入库');
   const third = installLibrarySong(src, { dir: library, overwrite: false });
   ok(third.fileName === '羽毛笔-翻唱-群青-2.mp3', '--no-overwrite 时加 -2 后缀', third.fileName);
   ok(fs.existsSync(third.path) && fs.existsSync(second.path), '旧成品仍在');
+
+  // 纯音乐：分类优先于文件名，写入纯音乐前缀
+  const inst = touch(training, '新纯音乐(纯音乐).mp3', 1700);
+  const instSong = installLibrarySong(inst, { dir: library });
+  ok(instSong.category === '纯音乐' && instSong.fileName === '纯音乐-新纯音乐.mp3', '压缩包风格按纯音乐入库', instSong.fileName);
+  const forced = installLibrarySong(touch(training, '随便.mp3', 1800), { dir: library, title: '随便', category: '纯音乐' });
+  ok(forced.category === '纯音乐' && forced.fileName === '纯音乐-随便.mp3', '--category 覆盖推断分类', forced.fileName);
+
+  // 歌手：入库时写进侧车
+  const withSinger = installLibrarySong(touch(training, '羽毛笔-晴天.wav', 1900), { dir: library, singer: '周杰伦' });
+  ok(withSinger.singer === '周杰伦' && readSongMeta(library)['晴天']?.singer === '周杰伦', '入库时记录歌手');
 
   // 显式歌名 + 路径穿越清理
   const named = installLibrarySong(src, { dir: library, title: '../../别处/坏名字' });
@@ -169,10 +234,12 @@ console.log('## bridge.js 接入（静态检查）');
   ok(/from '\.\/song-library\.js'/.test(bridge), 'bridge 引用了 song-library');
   ok(/listLibrarySongTitles\(coverAudioDir\(\)\)/.test(bridge), 'listCoverSongs 走语音库扫描');
   ok(/findLibrarySong\(coverAudioDir\(\), name\)/.test(bridge), 'findCoverFile 走实际文件查找');
+  ok(/groupLibrarySongs/.test(bridge) && /listSongCatalog\(\)/.test(bridge), '提示词按分类分组生成');
+  ok(/sing:随机/.test(bridge), '提示词说明随机点歌用法');
   ok(/return voiceCfg\(\)\.dir/.test(bridge), 'coverAudioDir 跟随 socialV2.voice.dir');
   ok(!/startsWith\('羽毛笔-RVC-'\)/.test(bridge), '不再写死 RVC 前缀');
-  ok(/coverSongs\.join\('、'\)/.test(bridge), '提示词里的【能唱的歌】仍由扫描结果生成');
   ok(/songs: listCoverSongs\(\)/.test(bridge), '/api/voice/list 暴露同一份歌单（便于核对同步）');
+  ok(/songGroups: listSongCatalog\(\)/.test(bridge), '/api/voice/list 暴露分类明细');
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

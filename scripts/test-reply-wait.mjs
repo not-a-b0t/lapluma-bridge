@@ -1,4 +1,4 @@
-// First-reply quiet-window regressions. Real bridge handlers, fixture peers only.
+// 首条回复静默窗口回归测试。只用真实 bridge 处理函数与 fixture peer。
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { test } from 'node:test';
@@ -30,7 +30,7 @@ async function fixture(run, cfg = {}) {
     req.setTimeout(5000, () => req.destroy(new Error('Fixture request timed out')));
     req.end(body === undefined ? undefined : JSON.stringify({ key, ...body }));
   });
-  // GET routes carry their options in the query string, not the body.
+  // GET 路由的参数放在查询串里，不放在 body 里。
   const get = (route, query = '') => new Promise((resolve, reject) => {
     const req = http.request({ hostname: '127.0.0.1', port: server.address().port,
       path: `/api/socialV2/${route}?key=${encodeURIComponent(key)}${query}`,
@@ -173,9 +173,9 @@ test('each reply-wait buffer obeys its own tool switch, never the other one', ()
   const read = await get('unread', '&limit=30');
   assert.equal(read.data.readThroughSeq, 3);
 
-  // getRecent off. Only getUnread may feed the reply path. A message that arrived
-  // after the model's last read is exactly what this purpose exists to surface, but
-  // the buffer the closed switch governs must stay out of it.
+  // getRecent 关闭。只有 getUnread 可以喂给回复路径。模型最后一次读取之后
+  // 到达的消息，正是这个目的要暴露的内容，但被关闭开关管理的缓冲区
+  // 必须被排除在外。
   h.cfg.socialV2.tools.getRecent = false;
   append('arrived after the last read');
   st.lastIncomingAt = Date.now() - 10000;
@@ -184,8 +184,8 @@ test('each reply-wait buffer obeys its own tool switch, never the other one', ()
   assert.equal(r1.data.readThroughSeq, 4);
   assert.equal(JSON.stringify(st.unread.map((m) => m.seq)), '[1,2,3,4]', `a reply wait never consumes unread; got ${JSON.stringify(st.unread.map((m) => m.seq))}`);
 
-  // getUnread off: the enabled getRecent still carries arrivals, and the unread
-  // buffer must not be the one answering.
+  // getUnread 关闭：已启用的 getRecent 仍会带来新到达，未读缓冲区
+  // 不能出来作答。
   h.cfg.socialV2.tools.getRecent = true;
   h.cfg.socialV2.tools.getUnread = false;
   append('while getUnread is closed');
@@ -193,7 +193,7 @@ test('each reply-wait buffer obeys its own tool switch, never the other one', ()
   const r2 = await request('wait', { purpose: 'reply', timeoutMs: 1200, quietMs: 100 });
   assert.deepEqual(r2.data.newMessages.map((m) => m.seq), [5]);
 
-  // Both switches off: nothing may be exposed or authorised, whatever is buffered.
+  // 两个开关都关闭：无论缓冲区里有什么，都不能暴露或授权。
   h.cfg.socialV2.tools.getRecent = false;
   append('while everything is closed');
   st.lastIncomingAt = Date.now() - 10000;

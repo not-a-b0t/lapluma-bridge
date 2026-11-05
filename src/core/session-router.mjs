@@ -1,55 +1,47 @@
 /**
- * Per-conversation policy routing for the QQ bridge.
+ * QQ 桥接层按会话决定策略的路由模块。
  *
- * Why this module exists (P2 of QSH_PLAN.md §3):
- *   The bridge historically kept ONE process-global `currentMode`. That makes
- *   "this group runs simulation, but the admin's private chat runs closed-agent"
- *   impossible, and it means every mode decision in a 10k-line file reads the
- *   same mutable global. This module turns the decision into a pure lookup:
- *   given a conversation key, what are the mode / preset / model / effort?
+ * 为什么需要这个模块（QSH_PLAN.md §3 的 P2）：
+ *   桥接层过去只有一个进程级全局 `currentMode`，因此「这个群跑仿真、管理员的
+ *   私聊跑 closed-agent」无法实现；而且 10k 行文件里每一处模式判断读的都是同一个
+ *   可变全局。本模块把决策变成纯查表：给定一个会话 key，回答模式 / preset /
+ *   模型 / 思考强度分别是什么。
  *
- * Design constraints, all deliberate:
+ * 设计约束（均为刻意选择）：
  *
- *  1. **Pure and synchronous.** No fs, no config, no timers, no DSH calls. The
- *     bridge keeps ownership of persistence and of preset *installation*; this
- *     module only answers policy questions. That keeps it testable offline and
- *     keeps the security-relevant logic in one auditable place.
+ *  1. **纯函数且同步。** 不碰 fs、不读配置、不设定时器、不调 DSH。持久化与 preset
+ *     *安装* 仍归桥接层所有；本模块只回答策略问题。这样它既能离线测试，又能把
+ *     与安全相关的判断集中在一个可审计的地方。
  *
- *  2. **Legacy mode names are the internal vocabulary.** The four historical
- *     names (`chat` / `reserved` / `reserved2` / `closed-agent`) stay valid, so
- *     introducing this module changes *where* a decision is read from, not what
- *     the decision is. Converging the user-visible modes down to two
- *     (`closed-agent` / `simulation`) is a separate, later step.
+ *  2. **旧模式名就是内部词汇。** 四个历史名称（`chat` / `reserved` / `reserved2` /
+ *     `closed-agent`）继续有效，因此引入本模块只改变「从哪里读决策」，不改变
+ *     「决策是什么」。把用户可见的模式收敛为两个（`closed-agent` / `simulation`）
+ *     是后续单独的一步。
  *
- *  3. **Fail-closed.** An unparseable key throws rather than defaulting; an
- *     unknown mode throws; a record that does not *name* its preset throws
- *     (`preset: null` was the retracted option A — ADR 0003 §决定 replaced it
- *     with an explicit `qsh-closed`, so "no preset named" is now a config error,
- *     not a silent fall back to a name baked in here); a preset that does not
- *     belong to its mode throws; `closed-agent` is refused for any key that is
- *     not the owner's private conversation. Nothing here may silently widen
- *     access.
+ *  3. **失败即关闭（fail-closed）。** key 解析不了就抛错，不取默认值；未知模式
+ *     抛错；记录未*写明* preset 也抛错（`preset: null` 是已撤回的方案 A —— ADR 0003
+ *     §决定 用显式的 `qsh-closed` 取代它，所以「没写 preset」现在是配置错误，
+ *     而不是静默回落到这里内置的名字）；preset 不属于其模式会抛错；任何不是
+ *     管理员私聊的 key 使用 `closed-agent` 都会被拒绝。这里绝不允许静默放宽权限。
  *
- *  4. **Default is never privileged.** `defaults` must resolve to a simulation
- *     mode. `closed-agent` can only ever come from an explicit owner entry.
+ *  4. **默认值永不带特权。** `defaults` 必须解析为仿真模式。`closed-agent` 只能
+ *     来自管理员显式条目。
  *
- *  5. **Actor is a declaration, and the caller must authenticate it.** The
- *     `updatedBy` field records who asked for a change; this module does not
- *     verify it. Returned audit events are NOT persisted here — the caller must
- *     store them before treating a change as durable (iron law L5).
+ *  5. **actor 是声明，调用方必须自行认证。** `updatedBy` 记录是谁发起的变更；
+ *     本模块不校验它。返回的审计事件不会在这里持久化 —— 调用方必须先把它们
+ *     存盘，才能把变更视为已生效（铁律 L5）。
  */
 
-/** Simulation is the safe default: no local tools, whitelist-gated. */
+/** 仿真是安全的默认值：不启用本地工具，受白名单约束。 */
 const SIMULATION_MODES = Object.freeze(['chat', 'reserved', 'reserved2']);
 
 /**
- * Accepted mode spellings.
+ * 可接受的模式拼写。
  *
- * `simulation` is the canonical name and is kept AS ITSELF, not folded into the
- * legacy `reserved2`. Folding it would make `modeFor()` return an internal legacy
- * string, leaking the old vocabulary back out of the layer that exists to hide
- * it. The legacy names stay accepted so the bridge's current global setting keeps
- * working while the per-conversation config adopts the new spelling.
+ * `simulation` 是规范名称，保持其自身，不折叠进旧的 `reserved2`。折叠会让
+ * `modeFor()` 返回内部旧字符串，把旧词汇重新泄漏出这一层——而这一层的存在就是
+ * 为了挡住它们。旧名称继续可用，以便桥接层当前的全局设置在按会话配置改用新拼写
+ * 期间仍然工作。
  */
 const MODE_ALIASES = Object.freeze({
   simulation: 'simulation',
@@ -59,41 +51,36 @@ const MODE_ALIASES = Object.freeze({
   'closed-agent': 'closed-agent',
 });
 
-/** All internal mode names, including both simulation spellings. */
+/** 所有内部模式名，含仿真模式的两种拼写。 */
 const ALL_MODES = Object.freeze([...SIMULATION_MODES, 'simulation', 'closed-agent']);
 
 /**
- * Which presets a mode may use. `closed-agent` intentionally allows only its own
- * closed preset; simulation allows the simulator presets. Anything else is
- * rejected so a typo or a stale config cannot attach an unexpected tool surface.
+ * 各模式允许使用的 preset。`closed-agent` 刻意只允许它自己的 closed preset；
+ * 仿真模式允许仿真器 preset。其他情况一律拒绝，这样一个笔误或过期配置就无法
+ * 挂上意外的工具面。
  *
- * **One generation per spelling, on purpose.** `simulation` is the canonical
- * rename of `reserved2` (QSH_PLAN.md §2.1), so it is the entry that carries the
- * QSH names the plan installs — `qsh-sim` / `qsh-sim-v2` (ADR 0003 §决定 point 4)
- * — and `[0]` is the preset this layer emits by default, exactly as
- * QSH_PLAN.md §3.1 writes `"defaults": { "mode": "simulation", "preset":
- * "qsh-sim" }`. The legacy spellings keep the presets that are actually
- * installed today (`qq-chat` / `qq-chat-v2`), so a config written before the P3
- * rename stays loadable *and* `reserved2 + qsh-sim` stays a detectable mismatch
- * instead of silently resolving to a preset that deployment never installed.
- * Deployments that install a different generation pass their own table through
- * the `modePresets` option — that is why both lists exist rather than one.
+ * **每种拼写对应一代 preset，这是刻意设计。** `simulation` 是 `reserved2` 的
+ * 规范改名（QSH_PLAN.md §2.1），所以它承载计划安装的 QSH 名称 —— `qsh-sim` /
+ * `qsh-sim-v2`（ADR 0003 §决定 第 4 点）—— 且 `[0]` 是本层默认发出的 preset，
+ * 与 QSH_PLAN.md §3.1 的 `"defaults": { "mode": "simulation", "preset":
+ * "qsh-sim" }` 一致。旧拼写保留今天实际安装的 preset（`qq-chat` / `qq-chat-v2`），
+ * 这样 P3 改名之前写下的配置仍可加载，*并且* `reserved2 + qsh-sim` 仍会被识别为
+ * 不匹配，而不是静默解析到部署从未安装的 preset。安装不同代 preset 的部署通过
+ * `modePresets` 选项传入自己的表 —— 这就是两个列表都存在而不是只留一个的原因。
  */
 const DEFAULT_MODE_PRESETS = Object.freeze({
   chat: Object.freeze(['qq-chat']),
   reserved: Object.freeze(['qq-chat']),
   reserved2: Object.freeze(['qq-chat-v2']),
-  // `simulation` is the canonical spelling of `reserved2`. It leads with the
-  // canonical preset names; `qq-chat-v2` stays accepted because that is the
-  // preset the still-legacy bridge actually installs for this mode.
+  // `simulation` 是 `reserved2` 的规范拼写。它以规范 preset 名开头；`qq-chat-v2`
+  // 继续可用，因为仍处于旧格式的桥接层为该模式实际安装的就是它。
   simulation: Object.freeze(['qsh-sim', 'qsh-sim-v2', 'qq-chat-v2']),
   'closed-agent': Object.freeze(['qsh-closed']),
 });
 
 /**
- * Build a mode -> allowed-presets table from caller-supplied names, falling back
- * to the defaults per mode. Callers that install different presets pass their
- * own; callers that install nothing get the shipped defaults.
+ * 由调用方提供的名称构建 模式 -> 允许的 preset 表，未提供的模式回落到默认值。
+ * 安装不同 preset 的调用方传自己的表；不安装任何 preset 的调用方得到内置默认值。
  */
 function buildModePresets(overrides = {}) {
   const out = {};
@@ -109,7 +96,7 @@ function buildModePresets(overrides = {}) {
   return Object.freeze(out);
 }
 
-/** Legacy mode -> canonical QSH mode (ADR 0003 / QSH_PLAN.md §2.1). */
+/** 旧模式 -> 规范 QSH 模式（ADR 0003 / QSH_PLAN.md §2.1）。 */
 export const LEGACY_TO_CANONICAL = Object.freeze({
   chat: 'simulation',
   reserved: 'simulation',
@@ -119,10 +106,9 @@ export const LEGACY_TO_CANONICAL = Object.freeze({
 });
 
 /**
- * Capability facts per mode. These are *statements about the preset*, not an
- * enforcement point: enforcement is the preset's tool guard (iron law L7) plus
- * the bridge's own gates. Kept here so the router is the single place that
- * answers "may this mode use local tools?".
+ * 各模式的能力事实。这是*对 preset 的陈述*，不是执行点：执行由 preset 的工具
+ * 守卫（铁律 L7）和桥接层自己的闸门负责。放在这里是为了让路由成为回答
+ * 「该模式能否使用本地工具」的唯一位置。
  */
 const PERMISSIONS = Object.freeze({
   simulation: Object.freeze({ localExecution: false, localFiles: false, adminCommands: false }),
@@ -137,9 +123,9 @@ function isPlainObject(v) {
 }
 
 /**
- * Canonicalise `private:<id>` / `group:<id>`.
- * Mirrors the bridge's own canonicalV2Key: only `\d+`, safe integer, non-zero.
- * Returns null for anything else so callers can fail closed explicitly.
+ * 规范化 `private:<id>` / `group:<id>`。
+ * 与桥接层自身的 canonicalV2Key 保持一致：只接受 `\d+`、安全整数、非零。
+ * 其他情况返回 null，便于调用方显式 fail-closed。
  */
 export function canonicalConversationKey(key) {
   const m = /^(group|private):(\d+)$/.exec(String(key ?? '').trim());
@@ -155,7 +141,7 @@ function requireKey(key) {
   return c;
 }
 
-/** ownerQQ may be a number or a numeric string; anything else is a config error. */
+/** ownerQQ 可以是数字或数字字符串；其他类型都是配置错误。 */
 function normalizeOwnerQQ(ownerQQ) {
   if (ownerQQ === null || ownerQQ === undefined || ownerQQ === '') return null;
   const t = typeof ownerQQ;
@@ -176,14 +162,12 @@ function optionalText(value, field) {
 }
 
 /**
- * Map any accepted mode spelling to an internal mode name.
+ * 把任何可接受的模式拼写映射为内部模式名。
  *
- * Strictly a string. `String(mode)` would accept any object whose `toString`
- * happens to return an alias — e.g. `{ toString: () => 'closed-agent' }` out of
- * a hand-edited JSON file would select the privileged mode instead of being
- * rejected as the type error it is. `normalizeOwnerQQ` has to coerce because QQ
- * ids are legitimately written both as number and string; a mode name is only
- * ever a string.
+ * 严格要求字符串。`String(mode)` 会接受任何 `toString` 恰好返回别名的对象 ——
+ * 例如手工编辑的 JSON 里的 `{ toString: () => 'closed-agent' }` 会选中特权模式，
+ * 而不是作为类型错误被拒绝。`normalizeOwnerQQ` 必须做类型转换，因为 QQ 号
+ * 合法地存在数字和字符串两种写法；模式名则只可能是字符串。
  */
 export function normalizeMode(mode) {
   if (typeof mode !== 'string') {
@@ -197,9 +181,8 @@ export function normalizeMode(mode) {
 }
 
 /**
- * `updatedBy` records the actor. Only the console and the owner's private
- * command channel may change policy; `first-run`/`migration` are accepted only
- * on the provisioning path, never through the change API.
+ * `updatedBy` 记录操作者。只有控制台和管理员的私聊命令通道可以修改策略；
+ * `first-run`/`migration` 只在初始化路径上接受，绝不允许通过变更 API 传入。
  */
 function requireUpdatedBy(updatedBy, ownerKey, { allowSystem = false } = {}) {
   if (updatedBy === 'console') return updatedBy;
@@ -209,24 +192,22 @@ function requireUpdatedBy(updatedBy, ownerKey, { allowSystem = false } = {}) {
 }
 
 /**
- * Validate one policy record (a conversation entry, or `defaults`).
+ * 校验一条策略记录（会话条目，或 `defaults`）。
  *
- * Check order is load-bearing, not stylistic:
- *   1. the shape and the **actor** (`updatedBy`) — authorization before payload,
- *      so a record that is both unauthenticated and malformed reports the
- *      authentication failure rather than hinting at payload details;
- *   2. the mode;
- *   3. the preset — mandatory, and it has to belong to the mode;
- *   4. the `closed-agent` boundaries.
+ * 检查顺序有关正确性，不是风格：
+ *   1. 形状与 **actor**（`updatedBy`）—— 先鉴权后看负载，这样一条既未认证又
+ *      格式错误的记录会报告认证失败，而不会泄漏负载细节；
+ *   2. 模式；
+ *   3. preset —— 必填，且必须属于该模式；
+ *   4. `closed-agent` 的边界。
  *
- * `updatedBy` is checked here because a record with no provenance is not
- * auditable, and `first-run` / `migration` are accepted because they are the
- * actors `createInitialConversationState` / `migrateLegacyMode` stamp into the
- * state they return — a loader that refused them could not read back the file
- * this module itself wrote, and `setConversation` re-normalises the whole state
- * on every write, so it would refuse the owner's own pre-existing record.
- * Refusing a *live* actor (an interactive change) is the job of the change API,
- * which authenticates `updatedBy` itself before calling in here.
+ * 在这里检查 `updatedBy`，是因为没有来源信息的记录不可审计；接受
+ * `first-run` / `migration`，是因为它们正是
+ * `createInitialConversationState` / `migrateLegacyMode` 写入返回状态的 actor ——
+ * 拒绝它们的加载器将读不回本模块自己写的文件；而 `setConversation` 每次写入都会
+ * 重新规范化整个状态，所以也会拒绝管理员自己早已存在的记录。
+ * 拒绝*实时* actor（交互式变更）是变更 API 的职责，它在调用本模块之前会自行
+ * 认证 `updatedBy`。
  */
 function normalizePolicy(record, label, ownerKey, modePresets, { isDefault = false } = {}) {
   if (!isPlainObject(record)) throw new TypeError(`${label} must be an object`);
@@ -237,12 +218,10 @@ function normalizePolicy(record, label, ownerKey, modePresets, { isDefault = fal
 
   const mode = normalizeMode(record.mode);
 
-  // The preset is NOT optional. ADR 0003 (§决定) retired option A — the one where
-  // `preset: null` meant "whatever the DSH global default is" — precisely because
-  // a policy that does not name its preset cannot be audited: the tool surface
-  // then depends on a setting this module cannot see. A record that names none
-  // is therefore a config error (L1 fail-closed), not an invitation to fill in a
-  // default here.
+  // preset 不是可选项。ADR 0003（§决定）撤回了方案 A —— 即 `preset: null` 表示
+  // 「跟随 DSH 全局默认」—— 原因正是一条不写明 preset 的策略无法审计：工具面
+  // 会依赖本模块看不见的设置。因此不写 preset 的记录属于配置错误（L1 fail-closed），
+  // 而不是在这里补一个默认值的邀请。
   if (!own(record, 'preset') || record.preset === null) {
     throw new TypeError(`${label} requires preset (preset: null was retired by ADR 0003)`);
   }
@@ -254,11 +233,10 @@ function normalizePolicy(record, label, ownerKey, modePresets, { isDefault = fal
   if (isDefault && mode === 'closed-agent') {
     throw new TypeError('defaults must remain simulation (closed-agent is per-conversation only)');
   }
-  // One boundary, one message: whether the owner is unconfigured or the key is
-  // simply not the owner's, the reason a `closed-agent` record is refused is the
-  // same — this key is not the owner's private conversation. Reporting
-  // "requires a configured ownerQQ" only in the first case made the same
-  // rejection read as two unrelated errors depending on deployment state.
+  // 一条边界，一条消息：无论管理员未配置，还是这个 key 本就不是管理员的，
+  // 拒绝 `closed-agent` 记录的理由都一样 —— 这个 key 不是管理员的私聊会话。
+  // 只在第一种情况报告 "需要配置 ownerQQ"，会让同一种拒绝随部署状态不同而
+  // 读成两种无关错误。
   if (mode === 'closed-agent' && label !== ownerKey) {
     throw new TypeError(ownerKey === null
       ? 'closed-agent is restricted to the owner private conversation (no ownerQQ is configured)'
@@ -288,11 +266,9 @@ function normalizeState(state, ownerQQ, modePresets) {
   const defaults = normalizePolicy(state.defaults, 'defaults', null, modePresets, { isDefault: true });
   if (!isPlainObject(state.conversations)) throw new TypeError('conversations must be an object');
 
-  // Two passes, keys first. `private:42` and `private:042` are the same
-  // conversation, so a state that contains both is corrupt whichever payload
-  // wins. Detecting that in a pass of its own means (a) the error is the
-  // duplicate, not whichever payload happens to be malformed, and (b) the
-  // outcome no longer depends on JSON key order.
+  // 两遍，先查 key。`private:42` 与 `private:042` 是同一个会话，因此同时包含两者
+  // 的状态无论哪个负载生效都算损坏。单独一遍检测它意味着：(a) 报错指向重复 key，
+  // 而不是恰好格式错误的那个负载；(b) 结果不再依赖 JSON 的键顺序。
   const rawKeys = new Map();
   for (const rawKey of Object.keys(state.conversations)) {
     const key = requireKey(rawKey);
@@ -309,12 +285,12 @@ function normalizeState(state, ownerQQ, modePresets) {
 }
 
 /**
- * Build the initial conversations state.
+ * 构建初始会话状态。
  *
- * @param ownerQQ  the admin's QQ, or null/'' when not configured yet
- * @param options.defaultMode  the global mode to keep as the fallback default,
- *                             so adopting this module does not change behaviour
- * @param options.closedAgentEnabled  whether owner-private starts as closed-agent
+ * @param ownerQQ  管理员的 QQ；未配置时为 null/''
+ * @param options.defaultMode  作为回落默认值保留的全局模式，
+ *                             这样接入本模块不会改变行为
+ * @param options.closedAgentEnabled  管理员私聊是否以 closed-agent 起步
  */
 export function createInitialConversationState(ownerQQ, {
   defaultMode = null,
@@ -327,13 +303,12 @@ export function createInitialConversationState(ownerQQ, {
   }
   const presets = modePresets ?? buildModePresets();
 
-  // The fallback mode for conversations with no explicit entry.
-  // closed-agent may never be a *default*: it is a per-conversation privilege,
-  // never a blanket applied to every channel. Every other accepted spelling is a
-  // simulation mode, and they are collapsed onto the canonical one here so this
-  // layer never *emits* the legacy vocabulary (QSH_PLAN.md §3.1 writes
-  // `"defaults": { "mode": "simulation" }`). `defaultMode` is still validated:
-  // an unrecognised spelling is a config error, not a silent fallback.
+  // 没有显式条目的会话使用的回落模式。
+  // closed-agent 绝不能作为*默认值*：它是按会话授予的特权，绝不能套用到所有
+  // 通道。其他所有可接受的拼写都属于仿真模式，这里统一折叠到规范名称，
+  // 使本层永远不会*输出*旧词汇（QSH_PLAN.md §3.1 写的是
+  // `"defaults": { "mode": "simulation" }`）。`defaultMode` 仍会被校验：
+  // 无法识别的拼写是配置错误，而不是静默回落。
   const requested = (defaultMode === null || defaultMode === undefined || defaultMode === '')
     ? null
     : normalizeMode(defaultMode);
@@ -342,11 +317,10 @@ export function createInitialConversationState(ownerQQ, {
     : LEGACY_TO_CANONICAL[requested];
 
   const conversations = {};
-  // Owner-private starts as closed-agent when the owner is known and the caller
-  // has not opted out — the documented first-run default (QSH_PLAN.md §6.2 step 3,
-  // "管理员模式开关，默认开启"). Pre-populating the owner's OWN conversation is
-  // not the same as initialising the global mode to closed-agent: it grants
-  // nothing to any other channel.
+  // 当管理员已知且调用方未选择关闭时，管理员私聊以 closed-agent 起步 ——
+  // 这是文档中的首次运行默认值（QSH_PLAN.md §6.2 第 3 步，「管理员模式开关，默认开启」）。
+  // 预置管理员*自己的*会话，与把全局模式初始化为 closed-agent 不是一回事：
+  // 它不会给其他任何通道授权。
   if (owner !== null && closedAgentEnabled) {
     conversations[`private:${owner}`] = {
       mode: 'closed-agent',
@@ -369,8 +343,8 @@ export function createInitialConversationState(ownerQQ, {
 }
 
 /**
- * Explicit migration from the single global mode to per-conversation state.
- * Returns the events the caller must persist (this module never writes).
+ * 从单一全局模式显式迁移到按会话状态。
+ * 返回调用方必须持久化的事件（本模块从不写盘）。
  */
 export function migrateLegacyMode({ mode, ownerQQ, modePresets } = {}) {
   if (!ALL_MODES.includes(mode)) {
@@ -400,16 +374,13 @@ export function migrateLegacyMode({ mode, ownerQQ, modePresets } = {}) {
 }
 
 /**
- * Read-only policy lookup. Construct once per config change; never mutate.
+ * 只读策略查询。每次配置变化构造一次；永不修改。
  *
- * `defaultMode` is the process-global mode and is used for any conversation that
- * has no explicit entry. That is what makes this a drop-in replacement during the
- * migration: behaviour for conversations without an override is unchanged.
- * The legacy spellings are accepted here (`reserved2` is what the running bridge
- * still has persisted) and are stored in canonical form — storing the raw
- * spelling would pair e.g. `reserved2` with the canonical `qsh-sim` preset and
- * then reject that same state on the next load, i.e. the router could not read
- * back what it had just written.
+ * `defaultMode` 是进程级全局模式，用于任何没有显式条目的会话。这正是它能在
+ * 迁移期间作为可直接替换实现的原因：没有覆盖条目的会话行为不变。
+ * 这里接受旧拼写（运行中的桥接层持久化的仍是 `reserved2`），并以规范形式存储 ——
+ * 保存原始拼写会把 `reserved2` 与规范预设 `qsh-sim` 配在一起，然后在下次加载时
+ * 拒绝同一份状态，也就是路由读不回自己刚写下的内容。
  */
 export class SessionRouter {
   #ownerQQ;
@@ -427,15 +398,14 @@ export class SessionRouter {
     const init = state === undefined
       ? createInitialConversationState(this.#ownerQQ, { defaultMode, modePresets: this.#modePresets })
       : state;
-    // Loading is the provisioning path: the state we are handed was written by
-    // `createInitialConversationState` / `migrateLegacyMode`, whose `updatedBy`
-    // is `first-run` / `migration` — see `normalizePolicy`.
+    // 加载即初始化路径：交给我们的状态由
+    // `createInitialConversationState` / `migrateLegacyMode` 写入，其 `updatedBy`
+    // 为 `first-run` / `migration` —— 见 `normalizePolicy`。
     this.#state = normalizeState(init, this.#ownerQQ, this.#modePresets);
 
-    // An explicit defaultMode wins over the persisted default: the DSH setting
-    // is still authoritative for "what is the global mode right now". It cannot
-    // introduce a privileged default — `defaults` is validated above and
-    // `closed-agent` is refused there.
+    // 显式传入的 defaultMode 优先于持久化默认值：DSH 设置对「当前全局模式是什么」
+    // 仍是权威。它无法引入特权默认值 —— `defaults` 已在上面校验，`closed-agent`
+    // 在那里会被拒绝。
     const dm = normalizeMode(defaultMode);
     if (dm !== 'closed-agent') this.#state.defaults.mode = LEGACY_TO_CANONICAL[dm];
     this.#defaultMode = this.#state.defaults.mode;
@@ -443,7 +413,7 @@ export class SessionRouter {
 
   get ownerQQ() { return this.#ownerQQ; }
   get defaultMode() { return this.#defaultMode; }
-  /** Allowed presets per mode, as supplied by the caller. */
+  /** 各模式允许的 preset，由调用方提供。 */
   get modePresets() { return this.#modePresets; }
 
   #auditAt() {
@@ -456,24 +426,22 @@ export class SessionRouter {
 
   snapshot() { return structuredClone(this.#state); }
 
-  /** The conversation entry, or null when this key has no explicit override. */
+  /** 会话条目；该 key 没有显式覆盖时返回 null。 */
   overrideFor(key) {
     const canonical = requireKey(key);
     return own(this.#state.conversations, canonical) ? this.#state.conversations[canonical] : null;
   }
 
-  /** Resolved policy for a conversation. Never returns a privileged mode by default. */
+  /** 会话解析后的策略。默认永不返回特权模式。 */
   policyFor(key) {
     const canonical = requireKey(key);
     const record = this.#state.conversations[canonical] ?? this.#state.defaults;
     const defaults = this.#state.defaults;
     const mode = record.mode;
 
-    // Every record that reaches this point named its preset explicitly —
-    // `normalizePolicy` refuses `preset: null` and any name that does not belong
-    // to the mode — so resolution is a read, not a fallback chain. The fallback
-    // to `modePresets[mode][0]` is unreachable for stored state and is kept only
-    // as a total-function guard.
+    // 走到这里的每条记录都显式写明了 preset —— `normalizePolicy` 会拒绝
+    // `preset: null` 以及任何不属于该模式的名称 —— 所以解析只是读取，不是回落链。
+    // 回落到 `modePresets[mode][0]` 对已存状态不可达，仅作为全函数守卫保留。
     const preset = own(record, 'preset') && record.preset
       ? record.preset
       : this.#modePresets[mode][0];
@@ -491,8 +459,8 @@ export class SessionRouter {
   }
 
   /**
-   * The conversation's mode in its **canonical** spelling:
-   * `'closed-agent'` | `'simulation'`.
+   * 会话解析后的模式，使用**规范**拼写：
+   * `'closed-agent'` | `'simulation'`。
    *
    * 旧拼写（`chat` / `reserved` / `reserved2`）只在**存储与迁移**层存在，不从这里漏出去 ——
    * 这一层的存在意义就是把旧词汇挡在里面（见 MODE_ALIASES 的说明）。旧实现返回的是内部
@@ -518,12 +486,11 @@ export class SessionRouter {
   permissionsFor(key) { return PERMISSIONS[this.canonicalModeFor(key)]; }
 
   /**
-   * True when this conversation may run in its resolved mode.
+   * 该会话是否可以用其解析出的模式运行。
    *
-   * `closed-agent` is only ever allowed for the owner's private conversation.
-   * A conversation whose resolved mode is closed-agent but whose key is not the
-   * owner's is refused — that is the L2 boundary, and it must stay here so every
-   * caller inherits it.
+   * `closed-agent` 只允许管理员的私聊会话使用。解析模式为 closed-agent 但 key
+   * 不属于管理员的会话会被拒绝 —— 这就是 L2 边界，必须留在这里，让每个调用方
+   * 都继承它。
    */
   modeAllowsKey(key) {
     const canonical = canonicalConversationKey(key);
@@ -532,24 +499,23 @@ export class SessionRouter {
     return this.#ownerQQ !== null && canonical === `private:${this.#ownerQQ}`;
   }
 
-  /** Stable identity of the policy; a change means the session must be rebuilt. */
+  /** 策略的稳定标识；变化即意味着会话必须重建。 */
   policyFingerprint(key) {
     const { mode, preset, model, reasoningEffort } = this.policyFor(key);
     return JSON.stringify([mode, preset, model, reasoningEffort, this.#ownerQQ]);
   }
 
   /**
-   * Set an override. `updatedBy` must come from an already-authenticated layer.
-   * Caller must persist the returned auditEvent (iron law L5).
+   * 设置覆盖条目。`updatedBy` 必须来自已完成认证的层。
+   * 调用方必须持久化返回的 auditEvent（铁律 L5）。
    */
   setConversation(key, record) {
     const canonical = requireKey(key);
     const ownerKey = this.#ownerQQ === null ? null : `private:${this.#ownerQQ}`;
-    // Load-bearing, not redundant: this is where a *live* actor is
-    // authenticated. `normalizeState` below accepts `first-run`/`migration`
-    // because it must be able to re-read records provisioning already wrote, so
-    // the refusal of those two actors — and the "actor failure before payload
-    // failure" ordering — has to happen here.
+    // 这是关键而非冗余：*实时* actor 在这里认证。下面的 `normalizeState` 接受
+    // `first-run`/`migration`，因为它必须能重读初始化阶段已写入的记录，所以
+    // 拒绝这两类 actor —— 以及「先报 actor 失败、再报负载失败」的顺序 ——
+    // 必须发生在这里。
     requireUpdatedBy(record?.updatedBy, ownerKey, { allowSystem: false });
 
     const before = this.policyFor(canonical);
@@ -574,10 +540,9 @@ export class SessionRouter {
         key: canonical,
         updatedBy: next.conversations[canonical].updatedBy,
         at,
-        // The whole resolved policy, not just the fields this module happens to
-        // compare: the audit trail is what answers "which preset was this
-        // conversation on when it changed", and `canonicalMode`/`hasOverride`
-        // are exactly the parts a reader would otherwise have to reconstruct.
+        // 完整的解析后策略，而不是只有本模块恰好比较的字段：审计轨迹要回答
+        // 「变更时这个会话用的是哪个 preset」，而 `canonicalMode`/`hasOverride`
+        // 正是读者否则得自行重构的部分。
         before,
         after,
         hadOverride,
@@ -586,7 +551,7 @@ export class SessionRouter {
     });
   }
 
-  /** Remove an override so the conversation falls back to the default. */
+  /** 删除覆盖条目，使会话回落到默认值。 */
   deleteConversation(key, { updatedBy } = {}) {
     const canonical = requireKey(key);
     const ownerKey = this.#ownerQQ === null ? null : `private:${this.#ownerQQ}`;

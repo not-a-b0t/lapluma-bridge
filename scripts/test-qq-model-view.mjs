@@ -149,8 +149,8 @@ test('MCP validates/forwards read watermarks and wait purposes against an isolat
   let fixture;
   let client;
   try {
-    // Descendant modules resolve the project's dependencies; no credentials,
-    // live config or user runtime state are copied into this test fixture.
+    // 下游模块会解析项目依赖；测试 fixture 中不复制任何凭据、
+    // 线上配置或用户运行态。
     fixture = await fs.mkdtemp(path.join(ROOT, '.tmp-model-view-test-'));
     await fs.mkdir(path.join(fixture, 'src'));
     await Promise.all(['mcp-snowluma-safe.js', 'qq-model-view.js', 'sensitive.js'].map((name) =>
@@ -192,8 +192,8 @@ test('MCP validates/forwards read watermarks and wait purposes against an isolat
       assert.equal(requests.length, before);
     }
 
-    // Omission preserves the old wait contract, while reply explicitly selects
-    // the short pre-reply quiet window. Both travel through the real MCP schema.
+    // 省略参数保留旧的等待契约，而 reply 显式选择较短的回复前静默窗口。
+    // 两者都走真实 MCP schema。
     await client.callTool({ name: 'qq_wait_for_messages', arguments: common });
     assert.equal(requests.at(-1).url, '/api/socialV2/wait');
     assert.deepEqual(requests.at(-1).body, { key: common.key });

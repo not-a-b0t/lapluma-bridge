@@ -1,4 +1,4 @@
-// Offline regression tests: no sockets, QQ messages, production config or secrets.
+// 离线回归测试：不涉及 socket、QQ 消息、生产配置或密钥。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import dns from 'node:dns';
@@ -171,7 +171,7 @@ test('text and image requests have a total deadline despite continuous incoming 
   for (const fetcher of [safeFetch, safeFetchBuffer]) {
     const pending = fetcher('http://93.184.216.34/');
     const rejected = assert.rejects(pending, /请求超时/);
-    // Let URL validation and the mocked response callback complete.
+    // 让 URL 校验与 mock 的响应回调走完。
     for (let i = 0; i < 8; i++) await Promise.resolve();
     t.mock.timers.tick(19000);
     responses.at(-1).write(Buffer.from('a'));

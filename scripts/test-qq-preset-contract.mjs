@@ -84,7 +84,7 @@ test('social autonomy and visual, forwarding, sticker and web capabilities remai
 });
 
 test('autonomy limits and the observation escape hatch stay described', () => {
-  // These rules were previously unguarded: deleting any of them left every test green.
+  // 这些规则此前没有防护：删掉其中任何一条，所有测试仍然全绿。
   for (const text of [
     // 沉睡前观察唯一的逃生口：明确结束语可以跳过 5 分钟等待。
     '除非对方明确“不聊了/晚安/下了/拜拜”等结束语',

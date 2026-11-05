@@ -231,7 +231,14 @@
       "defaultVolume": 1,
       "loudness": "normal",
       "ffmpegPath": "",
-      "autoReadback": true
+      "autoReadback": true,
+      "sync": {
+        "watchDirs": [],
+        "remote": "",
+        "sshKey": "",
+        "pollMs": 2000,
+        "settleMs": 2000
+      }
     },
     "svg": {
       "ffmpegPath": ""

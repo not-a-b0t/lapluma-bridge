@@ -1857,7 +1857,7 @@ try {
    * AI 通道入口：解析引用 → 限流 → 发送 → 记账 → 回读校验。
    * 返回 { messageId, detail, verified, readback }。
    */
-  async function sendVoiceForV2(key, voiceRef, { label = '', verify = null, readback = false, audio = null } = {}) {
+  async function sendVoiceForV2(key, voiceRef, { label = '', verify = null, readback = false, audio = null, skipBudget = false } = {}) {
     const vc = voiceCfg();
     if (!vc.enabled) throw new Error('语音功能已关闭（socialV2.voice.enabled=false）');
     const rawVoiceRef = String(voiceRef ?? '').trim();
@@ -1895,9 +1895,11 @@ try {
     const resolved = resolveVoicePathForV2(voiceRef);
     // 音量参数校验前置（AI 传错时给出可读错误，而不是让 ffmpeg 报奇怪的错）
     if (audio) resolveAudioProcessing({ volume: audio.volume ?? vc.defaultVolume, normalize: audio.normalize === true, loudness: audio.loudness ?? vc.loudness });
-    voiceBudgetCheck(key, vc);
+    // 用户主动点歌（快速通道）跳过语音预算：那是约束 AI 自主发语音的，
+    // 不该让「连点三首歌」被判成刷屏。
+    if (!skipBudget) voiceBudgetCheck(key, vc);
     const sent = await sendVoiceV2(key, resolved.path, { guard: true, audit: true, audio });
-    voiceBudgetCommit(key);
+    if (!skipBudget) voiceBudgetCommit(key);
     recordVoiceSentV2(key, sent, label);
     log(`[voice] ${key} 已发送语音 ${path.basename(resolved.path)} (${sent.detail}, messageId=${sent.messageId ?? '?'})`);
     appendActivity(`${key} [voice] 发送语音 ${path.basename(resolved.path)} (${sent.detail})`);
@@ -12333,7 +12335,7 @@ try {
         // 带播放动词（「Nirvana来一首」）→ 直接播这个歌手的一首
         if (list.length) {
           const pick = list[Math.floor(Math.random() * list.length)];
-          await sendVoiceForV2(key, pick.fileName, { label: '', verify: null, readback: false, audio: null });
+          await sendVoiceForV2(key, pick.fileName, { label: '', verify: null, readback: false, audio: null, skipBudget: true });
           log(`[voice] ${key} 快速通道按歌手点歌「${text}」→ ${pick.title}（${singerName}）${pick.fileName}`);
           try {
             const cur = getSocialV2State(key);
@@ -12355,7 +12357,7 @@ try {
       log(`[fast] ${key} 点歌「${text}」未命中，已提示用法`);
       return true;
     }
-    await sendVoiceForV2(key, hit.fileName, { label: '', verify: null, readback: false, audio: null });
+    await sendVoiceForV2(key, hit.fileName, { label: '', verify: null, readback: false, audio: null, skipBudget: true });
     log(`[voice] ${key} 快速通道点歌「${text}」→ ${hit.title}（${hit.category}）${hit.fileName}`);
     // 关键：把它标记成已答。否则这条消息还会再触发一次 agent 回合，
     // agent 又调一遍 qq_send_voice —— 同一首歌就发两遍。

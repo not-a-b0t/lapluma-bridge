@@ -12310,6 +12310,21 @@ try {
     }
     await sendVoiceForV2(key, hit.fileName, { label: '', verify: null, readback: false, audio: null });
     log(`[voice] ${key} 快速通道点歌「${text}」→ ${hit.title}（${hit.category}）${hit.fileName}`);
+    // 关键：把它标记成已答。否则这条消息还会再触发一次 agent 回合，
+    // agent 又调一遍 qq_send_voice —— 同一首歌就发两遍。
+    try {
+      const cur = getSocialV2State(key);
+      const seq = Number((cur.recentMessages || []).filter((m) => m && !m.isSelf && !m.biliBrief).slice(-1)[0]?.seq) || 0;
+      if (seq && Array.isArray(cur.unread)) {
+        const marked = acknowledgeMessagesV2(cur, seq);
+        if (marked > 0) log(`[fast] ${key} 点歌已答至 seq${seq}，未读摘除 ${marked} 条`);
+        if (Array.isArray(cur.pendingWakeReasons)) {
+          const pb = cur.pendingWakeReasons.length;
+          cur.pendingWakeReasons = cur.pendingWakeReasons.filter((r) => !(r && Number(r.seq) > 0 && Number(r.seq) <= seq));
+          if (cur.pendingWakeReasons.length !== pb) log(`[fast] ${key} 点歌已答至 seq${seq}，清掉待补发唤醒 ${pb - cur.pendingWakeReasons.length} 条`);
+        }
+      }
+    } catch {}
     return true;
   }
 

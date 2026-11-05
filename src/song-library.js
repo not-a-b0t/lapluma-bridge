@@ -393,6 +393,8 @@ function looseText(value) {
 function isRandomQuery(text) {
   const want = String(text ?? '').trim();
   if (!want) return false;
+  // 「你最拿手的」「随便来一首」「来首你喜欢的」都算随机点歌，不要回固定提示。
+  if (/最拿手|拿手|随便|随意|随你|你喜欢|你会唱|想唱什么|来一?段/u.test(want)) return true;
   return /^(?:随机|随便|随意|全随机|随你|任意)(?:播放|播放一首|点|来|放|唱)?(?:一)?(?:首|个|首吧)?$/u.test(want)
     || /^(?:来|点|放|唱)(?:一)?首(?:歌|吧)?$/u.test(want);
 }

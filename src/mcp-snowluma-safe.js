@@ -1327,7 +1327,7 @@ if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.sendVoice !==
 
   server.tool(
     'qq_list_voices',
-    '查看语音库（qq-bridge/audio 里预先准备好的音频文件）：文件名、时长、大小。**只在两种情况下用**：① 对方点名要某句现成台词（如「说那句任命助理」）；② 对方要听《雨爱》之类的歌。**被要求「用语音说句话」但没指定现成台词时，不要调这个工具**——直接用 qq_send_voice 并让 voice 写成 `tts:你要说的话`，由 GPT-SoVITS 用你自己的音色现场合成，更自然也更符合对方要求。返回里 limits 是时长/体积/频率上限。',
+    '查看语音库（qq-bridge/audio 里预先准备好的音频文件）：文件名、时长、大小。**只在两种情况下用**：① 对方点名要某句现成台词（如「说那句任命助理」）；② 想核对语音库里有哪些成品。**点歌不要用本工具**——直接用 qq_send_voice 的 `sing:歌名`（歌单以提示词【能唱的歌】为准）。**被要求「用语音说句话」但没指定现成台词时，不要调这个工具**——直接用 qq_send_voice 并让 voice 写成 `tts:你要说的话`，由 GPT-SoVITS 用你自己的音色现场合成，更自然也更符合对方要求。返回里 limits 是时长/体积/频率上限。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),

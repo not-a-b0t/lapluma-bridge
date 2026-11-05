@@ -18,3 +18,12 @@ node scripts/check-bridge-marks.mjs <候选 bridge.js>
 ```
 
 完整标记清单与背景见 [RULES.md](RULES.md)「事故与兜底」。
+
+## 配置层与拆分
+
+- `src/bridge-config.js` 是 `config.json` 读取/归一/原子回写的**唯一入口**：默认值、旧配置兼容、
+  `QQ_BRIDGE_CONFIG` / `QQ_BRIDGE_STATE_DIR` 部署路径都在这里。不要在 `bridge.js` 里再抄一份默认值。
+- 继续拆分 `main()` 时，上面 7 个 watchdog 标记所在的代码（尤其 `fastReplyV2` 的 agent 提示行）
+  **不能搬出 `bridge.js`**：线上 watchdog 只扫这个文件。搬任何一段前先跑
+  `node scripts/check-bridge-marks.mjs src/bridge.js` 确认标记仍齐全。
+- 服务器部署方式见 [docs/guides/SERVER_DEPLOY.md](docs/guides/SERVER_DEPLOY.md)。

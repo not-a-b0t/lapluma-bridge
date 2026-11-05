@@ -25,6 +25,8 @@ import * as biliBrief from '../src/bili-brief.js';
 import * as svgRender from '../src/svg-render.js';
 import * as presetPrompt from '../src/preset-prompt.js';
 import * as stateAcl from '../src/state-acl.mjs';
+// bridge.js 的配置层已抽到独立模块；VM 里靠 context 注入提供这些绑定（import 会被剥掉）。
+import * as bridgeConfig from '../src/bridge-config.js';
 import { unwrap, createTurnCollector } from '../src/dsh-client.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -199,7 +201,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     discoverDshLaunchToken: () => '', unwrap, createTurnCollector,
     ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...slang, ...sticker,
     ...modelPrices, ...tokenLedger, ...voiceLib, ...songLibrary, ...roleCard, ...biliBrief,
-    ...stateAcl, ...presetPrompt,
+    ...stateAcl, ...presetPrompt, ...bridgeConfig,
     // SVG 工具：路由与发送在 VM 里跑，但栅格化/ffmpeg 在 Node 侧执行（真实模块）。
     ...svgRender,
     // 桥接的出图出口会调归一化（体积/动图抽帧）：VM 里必须能拿到这几个函数。

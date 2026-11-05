@@ -12146,18 +12146,18 @@ try {
     // 只是要表情包/斗图的：留在快速通道，那里能直接发（不走满血）
     if (/表情包|表情|斗图/.test(text)) return withinTalkWindow(key, st) ? 'fast' : 'silent';
     // 1) 明确指令调用功能 2) 自身记忆强相关：只有这两类普通消息才切完整形态
-    // 点歌/唱歌相关词：快速通道没有语音工具，接管只会现编歌名，一律交给完整形态。
+    // 点歌/唱歌相关：走 song 路由 —— 直接调用现有点歌逻辑，不拉起完整 agent
+  // （每拉起一次满血就要重读整段上下文，点一首歌的代价太高）。
   if (/唱|点歌|歌单|听你唱|来一首|来首|点一首|放一首|唱首|唱个|歌名/i.test(text)) {
-    log('[fast] ' + key + ' 点歌/唱歌相关，交给完整形态');
-    return 'agent';
+    return 'song';
   }
   // 消息本身就命中曲库歌名（比如只发两个字「绿色」）：同样交给完整形态。
   try {
     const titles = listLibrarySongTitles(vc.dir) || [];
     const probe = String(text).trim();
     if (probe && probe.length <= 10 && titles.some((name) => name && probe.includes(name))) {
-      log('[fast] ' + key + ' 消息命中曲库歌名「' + probe + '」，交给完整形态');
-      return 'agent';
+      log('[fast] ' + key + ' 消息命中曲库歌名「' + probe + '」，走快速点歌');
+      return 'song';
     }
   } catch {}
   if (explicitFunctionCommandV2(text)) { log('[fast] ' + key + ' 明确指令调用功能，交给完整形态'); return 'agent'; }
@@ -12259,6 +12259,57 @@ try {
     const tk = d.talk <= 2 ? "几乎不说" : d.talk <= 4 ? "很少" : d.talk >= 8 ? "愿意多聊" : d.talk >= 6 ? "比平时多一点" : "普通";
     const g = d.gloom >= 8 ? "非常低沉" : d.gloom >= 6 ? "偏低" : d.gloom <= 2 ? "很明朗" : d.gloom <= 4 ? "偏亮" : "中性";
     return `你现在的状态：温度 ${d.warmth}/10（${w}），话量 ${d.talk}/10（${tk}），阴郁 ${d.gloom}/10（${g}）。这是主人最近调过的，顺着这个状态说话，不要点破。`;
+  }
+
+  // 快速通道点歌 / 歌单查询：直接调用现有点歌逻辑，不拉起完整 agent。
+  // 返回 true 表示已经处理完（发了语音或文字），false 表示需要回退到 agent。
+  async function fastSongRequestV2(key, reason) {
+    const st = getSocialV2State(key);
+    const last = (st.recentMessages || []).filter((m) => !m.isSelf && !m.biliBrief).slice(-1)[0];
+    const text = String(last?.plain || last?.text || '').trim();
+    if (!text) return false;
+    const vc = voiceCfg();
+    if (!vc.enabled) return false;
+
+    const replyText = async (content) => {
+      const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+      const [kind, id] = key.split(':');
+      const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+      const params = kind === 'private'
+        ? { user_id: Number(id), message: [{ type: 'text', data: { text: content } }] }
+        : { group_id: Number(id), message: [{ type: 'text', data: { text: content } }] };
+      await fetch(`${httpUrl}/${action}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(cfg.snowluma?.accessToken ? { authorization: `Bearer ${cfg.snowluma.accessToken}` } : {}),
+        },
+        body: JSON.stringify(params),
+        signal: AbortSignal.timeout(20000),
+      });
+    };
+
+    // ① 歌单查询：直接回曲库，不调模型
+    if (/歌单|能唱|会唱|有哪些歌|曲库|什么歌/.test(text)) {
+      const groups = groupLibrarySongs(listLibrarySongs(vc.dir));
+      if (!groups.length) { await replyText('曲库现在是空的。'); return true; }
+      const lines = groups.map((g) => `【${g.category}】${g.songs.map((s) => s.title).join("、")}`);
+      await replyText('能唱的有：\n' + lines.join('\n'));
+      log(`[fast] ${key} 歌单查询已直接回复（${groups.length} 类）`);
+      return true;
+    }
+
+    // ② 点歌：查库 → 直接发语音
+    const hit = findLibrarySong(vc.dir, text);
+    if (!hit || !hit.fileName) {
+      const titles = listLibrarySongTitles(vc.dir) || [];
+      await replyText(`没找到「${text}」这首；能唱的：${titles.join("、")}`);
+      log(`[fast] ${key} 点歌「${text}」未命中，已回歌单`);
+      return true;
+    }
+    await sendVoiceForV2(key, hit.fileName, { label: '', verify: null, readback: false, audio: null });
+    log(`[voice] ${key} 快速通道点歌「${text}」→ ${hit.title}（${hit.category}）${hit.fileName}`);
+    return true;
   }
 
   async function fastReplyV2(key, reason) {
@@ -12459,7 +12510,13 @@ try {
           .catch((e) => { log('[fast] 异常：' + (e?.message ?? e)); scheduleAgentWakeV2(key, reason); });
         return;
       }
-      if (decision === 'silent') {
+      if (decision === 'song') {
+      void fastSongRequestV2(key, reason)
+        .then((ok) => { if (!ok) scheduleAgentWakeV2(key, reason); })
+        .catch((e) => { log('[fast] 点歌异常：' + (e?.message ?? e)); scheduleAgentWakeV2(key, reason); });
+      return;
+    }
+    if (decision === 'silent') {
         // 快速通道额度用完时不要为了回一句普通闲聊去重建完整 agent 上下文
         log(`[fast] ${key} 快速通道额度已用完，跳过 ${reason}`);
         return;

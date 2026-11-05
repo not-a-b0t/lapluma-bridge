@@ -123,6 +123,9 @@ export function saveStickerStore(file, entries) {
 export function mergeStickerLibrary(existing, fetched, { complete = true } = {}) {
   const out = existing.map(normalizeStickerEntry).filter(Boolean);
   const byId = new Map(out.map((e) => [e.id, e]));
+  // 同一张图可能被 QQ 端以不同 emoji_id 重复收藏（图相同、md5 相同）。
+  // 按 md5 建索引，遇到「新 id 但 md5 已存在」的直接跳过，只保留先入库的那份。
+  const byMd5 = new Map(out.filter((e) => e.md5).map((e) => [e.md5, e]));
   const fetchedIds = new Set();
   for (const item of Array.isArray(fetched) ? fetched : []) {
     const id = String(item?.emoji_id || item?.resId || item?.id || '').trim();
@@ -132,6 +135,11 @@ export function mergeStickerLibrary(existing, fetched, { complete = true } = {})
     if (!item || typeof item !== 'object') continue;
     const id = String(item.emoji_id || item.resId || item.id || '').trim();
     if (!id) continue;
+    const itemMd5 = String(item.md5 || '').trim().toUpperCase();
+    if (itemMd5 && !byId.has(id) && byMd5.has(itemMd5)) {
+      // 同一张图已经被别的 id 收藏过 —— 不重复入库。
+      continue;
+    }
     const old = byId.get(id);
     const merged = normalizeStickerEntry({
       ...(old || {}),
@@ -154,6 +162,7 @@ export function mergeStickerLibrary(existing, fetched, { complete = true } = {})
     if (!byId.has(id)) {
       out.push(merged);
       byId.set(id, merged);
+      if (merged.md5) byMd5.set(merged.md5, merged);
     } else {
       const idx = out.findIndex((e) => e.id === id);
       if (idx >= 0) out[idx] = merged;

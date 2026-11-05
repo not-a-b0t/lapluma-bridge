@@ -72,3 +72,12 @@ audio/
 /patch_*.mjs
 /tmp-*.mjs
 *.bak_*
+# 重构期临时副本（勿提交）
+/main-bridge.js
+/orig-bridge.js
+/server-bridge.js
+/bridge-config.js
+/song-library.js
+/song-sync.js
+/wake-keywords.js
+/songs-meta.json

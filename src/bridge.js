@@ -1424,6 +1424,24 @@ function startSelfHashWatch() {
 
 async function main() {
   const cfg = loadConfig();
+// PR #8/#10：旧 config.json 里可能残留 DeepSeek 时代的唤醒别名（deepseek / 小鲸鱼 /
+// 大肥鱼 / DS / D老师…），加载后统一剔一遍，升级无需手工清配置。
+try {
+  if (cfg.social && Array.isArray(cfg.social.mustReplyKeywords)) {
+    const before = cfg.social.mustReplyKeywords.length;
+    cfg.social.mustReplyKeywords = stripLegacyWakeKeywords(cfg.social.mustReplyKeywords);
+    if (cfg.social.mustReplyKeywords.length !== before) {
+      log(`[wake] 已剔除 ${before - cfg.social.mustReplyKeywords.length} 个旧别名（mustReplyKeywords）`);
+    }
+  }
+  if (cfg.socialV2?.wake && Array.isArray(cfg.socialV2.wake.recommendedKeywords)) {
+    const before = cfg.socialV2.wake.recommendedKeywords.length;
+    cfg.socialV2.wake.recommendedKeywords = stripLegacyWakeKeywords(cfg.socialV2.wake.recommendedKeywords);
+    if (cfg.socialV2.wake.recommendedKeywords.length !== before) {
+      log(`[wake] 已剔除 ${before - cfg.socialV2.wake.recommendedKeywords.length} 个旧别名（recommendedKeywords）`);
+    }
+  }
+} catch {}
   fs.mkdirSync(STATE_DIR, { recursive: true });
   hardenStateDirAcl();
   acquireLock();

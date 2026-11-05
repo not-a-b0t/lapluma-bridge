@@ -32,6 +32,8 @@ import { extractForwardIds, forwardIdFromData, sanitizeForwardId, formatForwardR
 import { resolvePriceTable, normalizeUsage } from './model-prices.js';
 import { createTokenLedger, usageOfEvent } from './token-ledger.js';
 import { createMemoryChain } from './memory-chain.js';
+// PR #3/#15/#16：歌单的唯一事实来源是语音库目录，扫目录得到「能唱的歌」。
+import { findLibrarySong, groupLibrarySongs, listLibrarySongs, listLibrarySongTitles } from './song-library.js';
 // PR #8/#10：唤醒词只应指向机器人本人，旧 DeepSeek 别名要剔掉。
 import { stripLegacyWakeKeywords, isLegacySelfAliasName, LEGACY_SELF_ALIAS_KEYWORDS } from './wake-keywords.js';
 import {
@@ -1928,14 +1930,14 @@ async function main() {
       }
       // `sing:<歌名>`：如果已经有 RVC 换声好的成品，直接点播成品（原曲旋律 + 她的音色），不再现场合成
       if (voiceMode === 'sing' && spoken && !/[|｜]/.test(rawVoiceRef)) {
-        // 语音库统一后成品叫「羽毛笔-翻唱-<歌名>.mp3」，兼容旧的「羽毛笔-<歌名>.mp3」
-        for (const coverName of [`羽毛笔-翻唱-${spoken}.mp3`, `羽毛笔-${spoken}.mp3`]) {
-          try {
-            if (fs.existsSync(path.join(vc.dir, coverName))) {
-              return await sendVoiceForV2(key, coverName, { label, verify, readback, audio });
-            }
-          } catch { /* 找不到就用现场合成 */ }
-        }
+        // 歌单统一走 song-library：支持翻唱/纯音乐分类、多扩展名、按歌手、随机，
+        // 不再硬编码两种前缀 + 只认 .mp3（见 PR #3/#15/#16）。
+        try {
+          const hit = findLibrarySong(vc.dir, spoken);
+          if (hit && hit.fileName) {
+            return await sendVoiceForV2(key, hit.fileName, { label, verify, readback, audio });
+          }
+        } catch { /* 找不到就用现场合成 */ }
       }      return await sendVoiceByTtsForV2(key, spoken, { label, verify, readback, audio, vc, mode: voiceMode, song, clip });
     }
     const resolved = resolveVoicePathForV2(voiceRef);

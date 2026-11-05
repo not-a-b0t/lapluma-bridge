@@ -1356,15 +1356,19 @@ try {
   if (cfg.social && Array.isArray(cfg.social.mustReplyKeywords)) {
     const before = cfg.social.mustReplyKeywords.length;
     cfg.social.mustReplyKeywords = stripLegacyWakeKeywords(cfg.social.mustReplyKeywords);
-    if (cfg.social.mustReplyKeywords.length !== before) {
-      log(`[wake] 已剔除 ${before - cfg.social.mustReplyKeywords.length} 个旧别名（mustReplyKeywords）`);
+    const dropped = before - cfg.social.mustReplyKeywords.length;
+    if (dropped > 0 && dropped !== globalThis.__lastStrippedMust) {
+      globalThis.__lastStrippedMust = dropped;
+      log(`[wake] 已剔除 ${dropped} 个旧别名（mustReplyKeywords）`);
     }
   }
   if (cfg.socialV2?.wake && Array.isArray(cfg.socialV2.wake.recommendedKeywords)) {
     const before = cfg.socialV2.wake.recommendedKeywords.length;
     cfg.socialV2.wake.recommendedKeywords = stripLegacyWakeKeywords(cfg.socialV2.wake.recommendedKeywords);
-    if (cfg.socialV2.wake.recommendedKeywords.length !== before) {
-      log(`[wake] 已剔除 ${before - cfg.socialV2.wake.recommendedKeywords.length} 个旧别名（recommendedKeywords）`);
+    const dropped2 = before - cfg.socialV2.wake.recommendedKeywords.length;
+    if (dropped2 > 0 && dropped2 !== globalThis.__lastStrippedRec) {
+      globalThis.__lastStrippedRec = dropped2;
+      log(`[wake] 已剔除 ${dropped2} 个旧别名（recommendedKeywords）`);
     }
   }
 } catch {}
@@ -7875,7 +7879,9 @@ try {
   function shouldSkipDuplicateV2(key, part) {
     try {
       const norm = normForDedupeV2(part);
-      if (norm.length < 8) return false;
+      // 门槛从 8 提到 12：人格本来就爱说短句（「随你。」「唔。」），
+      // 8 个字符以内的相似度判断很容易把正常的第二次回应误吞。
+      if (norm.length < 12) return false;
       const st = getSocialV2State(key);
       const now = Date.now();
       const recent = (st.recentMessages || [])
@@ -9033,6 +9039,21 @@ try {
     if (mc.enabled === false) { log('[memory] 记忆链已关闭'); return; }
     const minutes = Math.max(1, Number(mc.checkMinutes) || 5);
     memoryChainTimer = setInterval(() => { void compressIdleConversations(); }, minutes * 60000);
+
+    // 补发看门狗：正常流程里「回合结束 → replayPendingWakeReasonsV2」只覆盖正常收尾。
+    // 回合异常（工具报错/模型中断/连接断开）时补发链会断，暂存的唤醒就一直躺着，
+    // 表现为「进程在、但那条消息永远不回」。每 30 秒扫一遍：有积压且会话不忙就补发。
+    setInterval(() => {
+      try {
+        for (const key of socialV2.conversations.keys()) {
+          const st = socialV2.conversations.get(key);
+          if (!st || !Array.isArray(st.pendingWakeReasons) || !st.pendingWakeReasons.length) continue;
+          if (isConversationBusyV2(key, st)) continue;
+          log(`[replay] ${key} 看门狗补发积压唤醒（${st.pendingWakeReasons.length} 条）`);
+          replayPendingWakeReasonsV2(key);
+        }
+      } catch (e) { log('[replay] 看门狗异常：' + (e?.message ?? e)); }
+    }, 30000);
     memoryChainTimer.unref?.();
     setTimeout(() => { void compressIdleConversations(); }, 120 * 1000).unref?.();
     log(`[memory] 记忆链已启用：每 ${minutes} 分钟检查一次，闲置 >${Number(mc.idleMinutes) || 30} 分钟且输入 >${Number(mc.maxInputTokens) || 50000} token 才压缩；原文库 ${memoryChain.count()} 条`);
@@ -14414,7 +14435,9 @@ async function handleIncoming(kind, id, event, cfg) {
     const detail = error && typeof error === 'object'
       ? [error.code, error.message, error.reason, error.type].filter(Boolean).join(' | ') || JSON.stringify(error)
       : String(error ?? '');
-    log(`SnowLuma 错误：${detail || '(无详情)'}`);
+    globalThis.__snowlumaErrCount = (globalThis.__snowlumaErrCount || 0) + 1;
+    // 重连抖动很常见（连上前会失败几次），只在首次和每 5 次打一条，避免淹没真错误。
+    if (globalThis.__snowlumaErrCount <= 1 || globalThis.__snowlumaErrCount % 5 === 0) log(`SnowLuma 错误（第 ${globalThis.__snowlumaErrCount} 次）：${detail || '(无详情)'}`);
     void healTokenIfStale(`error ${detail}`.trim().slice(0, 200));
   });
 

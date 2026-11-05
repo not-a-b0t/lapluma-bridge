@@ -12146,7 +12146,21 @@ try {
     // 只是要表情包/斗图的：留在快速通道，那里能直接发（不走满血）
     if (/表情包|表情|斗图/.test(text)) return withinTalkWindow(key, st) ? 'fast' : 'silent';
     // 1) 明确指令调用功能 2) 自身记忆强相关：只有这两类普通消息才切完整形态
-    if (explicitFunctionCommandV2(text)) { log('[fast] ' + key + ' 明确指令调用功能，交给完整形态'); return 'agent'; }
+    // 点歌/唱歌相关词：快速通道没有语音工具，接管只会现编歌名，一律交给完整形态。
+  if (/唱|点歌|歌单|听你唱|来一首|来首|点一首|放一首|唱首|唱个|歌名/i.test(text)) {
+    log('[fast] ' + key + ' 点歌/唱歌相关，交给完整形态');
+    return 'agent';
+  }
+  // 消息本身就命中曲库歌名（比如只发两个字「绿色」）：同样交给完整形态。
+  try {
+    const titles = listLibrarySongTitles(vc.dir) || [];
+    const probe = String(text).trim();
+    if (probe && probe.length <= 10 && titles.some((name) => name && probe.includes(name))) {
+      log('[fast] ' + key + ' 消息命中曲库歌名「' + probe + '」，交给完整形态');
+      return 'agent';
+    }
+  } catch {}
+  if (explicitFunctionCommandV2(text)) { log('[fast] ' + key + ' 明确指令调用功能，交给完整形态'); return 'agent'; }
     if (memoryRecallQuestionV2(text)) { log('[fast] ' + key + ' 自身记忆强相关，交给完整形态'); return 'agent'; }
     if (text.length > (Number(cfg.socialV2?.fastReply?.maxChars) || 400)) return 'agent';
     return withinTalkWindow(key, st) ? 'fast' : 'silent';

@@ -12176,9 +12176,29 @@ try {
       return 'song';
     }
   } catch {}
+  // 聊天记录：只有明确要求查看才交完整形态（普通闲聊提到「记录/上次」不算）。
+  if (/(?:查|看|翻|找|调|搜).{0,6}(?:聊天记录|群记录|历史消息|以前的?消息|之前的消息|消息记录)/.test(text)) {
+    log('[fast] ' + key + ' 明确要求查聊天记录，交给完整形态');
+    return 'agent';
+  }
+  if (/你还?记得|记不记得|你忘了|你答应(?:过|我)|你跟我说过|你记(?:得|住)/.test(text)) {
+    log('[fast] ' + key + ' 明确问记忆，交给完整形态');
+    return 'agent';
+  }
   if (explicitFunctionCommandV2(text)) { log('[fast] ' + key + ' 明确指令调用功能，交给完整形态'); return 'agent'; }
-    if (memoryRecallQuestionV2(text)) { log('[fast] ' + key + ' 自身记忆强相关，交给完整形态'); return 'agent'; }
-    if (text.length > (Number(cfg.socialV2?.fastReply?.maxChars) || 400)) return 'agent';
+      // 长度闸门：50~200 字默认交完整形态，但玩梗/段子/复制文案除外 —— 这类既没问句
+  // 也没 @，走快速通道就够，免得一堆长段子把满血反复拉起。
+  const textLen = text.length;
+  if (textLen > 50 && textLen <= 200) {
+    const memeLike = !/[？?]/.test(text) && !/@/.test(text);
+    if (memeLike) {
+      log('[fast] ' + key + ' 50~200 字且无问句/@，按玩梗文案留在快速通道');
+    } else {
+      log('[fast] ' + key + ' 50~200 字且有问句/@，交给完整形态');
+      return 'agent';
+    }
+  }
+  if (textLen > (Number(cfg.socialV2?.fastReply?.maxChars) || 400)) return 'agent';
     return withinTalkWindow(key, st) ? 'fast' : 'silent';
   }
   // 快速通道能用的表情：只取有备注、有图的常用表情，给模型 6 个够挑。

@@ -1886,11 +1886,15 @@ try {
           log(`[voice] ${key} 点歌「${spoken}」查找异常：${error?.message ?? error}`);
         }
         // 短查询当「歌名」处理：库里没有就直接说唱不了，不要再硬合成一段残次音频。
-        // 长文本当「歌词」处理，继续走下面的现场合成。
-        if (spoken.length <= 12) {
-          throw new Error(`我没唱过「${spoken}」这首；能唱的有：${(listLibrarySongTitles(vc.dir) || []).join("、")}`);
-        }
-      }      return await sendVoiceByTtsForV2(key, spoken, { label, verify, readback, audio, vc, mode: voiceMode, song, clip });
+        // 现场合成演唱已停用（TTS 唱出来的效果不理想，改天换方案）。
+        // 库里有就播，没有就直说。
+        throw new Error(`我没唱过「${spoken}」这首；能唱的有：${(listLibrarySongTitles(vc.dir) || []).join("、")}`);
+      }
+      if (voiceMode === 'sing') {
+        throw new Error('现场演唱已经停了；想听歌就点我唱过的那些。');
+      }
+      // tts: 文本转语音保留（正常说话，不唱歌）
+      return await sendVoiceByTtsForV2(key, spoken, { label, verify, readback, audio, vc, mode: voiceMode, song, clip });
     }
     const resolved = resolveVoicePathForV2(voiceRef);
     // 音量参数校验前置（AI 传错时给出可读错误，而不是让 ffmpeg 报奇怪的错）

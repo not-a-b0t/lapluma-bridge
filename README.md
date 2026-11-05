@@ -308,6 +308,22 @@ qq-bridge/
 > node scripts/publish-song.mjs out/羽毛笔-翻唱-群青.mp3 \
 >   --remote user@host:/远端/语音库/audio --ssh-key ~/.ssh/key
 > ```
+>
+> 🕒 **想让它实时同步、不用每次记着敲命令**：跑曲库同步守护，新成曲一出现就入库并 scp 到线上
+> （默认每 2 秒扫一次；`--watch` 可重复，直接指向训练成品目录，成品会先按规范名入库）：
+>
+> ```bash
+> node scripts/sync-song-library.mjs --watch out/ \
+>   --remote user@host:/远端/语音库/audio --ssh-key ~/.ssh/key
+> node scripts/sync-song-library.mjs --once    # 只补一遍就退出
+> node scripts/sync-song-library.mjs --dry-run # 只打印会做什么，不写库/不上传
+> ```
+>
+> Windows 可双击 `sync-songs.cmd`（参数照传），想开机自启就把它加进「任务计划程序」的登录任务。
+> 把 `socialV2.voice.sync` 写进 `config.json`（`watchDirs` / `remote` / `sshKey` / `pollMs` /
+> `settleMs`）后，连参数都不用带；处理记录在 `state/song-sync.json`，重启不会重复上传。
+> `--watch` 目录按「待入库成品」使用：第一次启动会把目录里已有的音频也入库，源文件不会被删除；
+> 守护只覆盖同名远端文件，**不会删除**线上已有的歌。
 
 ## SnowLuma 版本与上游健康（「连上了但收不到消息」）
 

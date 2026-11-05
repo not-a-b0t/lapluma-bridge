@@ -40,6 +40,8 @@ const tests = [
   'test-voice.mjs',
   // 歌单 = 语音库扫描（规范名「羽毛笔-翻唱-」+ 历史「羽毛笔-RVC-」、实际文件路径、发布入库原子写）
   'test-voice-songs.mjs',
+  // 曲库实时同步：扫描/稳定判定/状态去重/scp 参数，以及守护进程真的自动入库新成曲
+  'test-song-sync.mjs',
   // SVG 画图 / 做视频（qq_svg）：SVG 安全校验 + resvg 真渲染 + ffmpeg 视频 + 桥接路由
   'test-svg-render.mjs',
   // 音量：参数校验 + 真的调用 ffmpeg 调音量 + 自算 RMS 验证增益

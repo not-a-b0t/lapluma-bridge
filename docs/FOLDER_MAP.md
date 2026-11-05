@@ -33,7 +33,7 @@ DSH/                         ← 工作区根（不是仓库根）
 | `assets/` | 仓库用图片等静态资源（`deepseek娘.png`；`project-intro.mp4` 已改为 Release 附件、不入库） | 别加体积大的二进制 |
 | `exports/` | `scripts/export-role-card-txt.mjs` 生成的人格卡纯文本（按日期分文件） | 生成物，可随时重跑；别手改 |
 | `fast-persona.md`（根文件） | 快速通道人设，由 `roles/羽毛笔.md` 生成 | 生成物，改人设请改 `roles/` 后重跑 `build-fast-persona.mjs` |
-| `node.cmd` / `start.bat` / `restart.bat` | Windows 启动器：node 查找 shim、带看门狗的重启循环、按锁文件/进程安全重启 | 运维入口，改前先读脚本注释 |
+| `node.cmd` / `start.bat` / `restart.bat` / `sync-songs.cmd` | Windows 启动器：node 查找 shim、带看门狗的重启循环、按锁文件/进程安全重启、曲库实时同步守护 | 运维入口，改前先读脚本注释 |
 | `audio/` | **语音库**（用户的真实音频）。桥接的 AI 语音工具只能发这里的文件；独立 `voice-tool` 默认也指向这里 | **用户文件，绝不删除/移动**（🏠 不入库） |
 | `state/` | **运行时数据**（会话映射、模式、角色、黑话库、日志、锁、令牌）。`.gitignore` 排除 | **用户数据，绝不删除/移动**（🏠 不入库） |
 | `docs/` | 全部文档，按用途分子目录（见第三节） | 见第三节 |
@@ -44,7 +44,7 @@ DSH/                         ← 工作区根（不是仓库根）
 
 ## 二、`scripts/` 命名约定
 
-脚本在 GitHub 上被跟踪的有 99 个文件（95 个 `.mjs` + 3 个 JSON 基线 + 1 个 HTML 基线，另有 `fixtures/` 目录）；
+脚本在 GitHub 上被跟踪的有 101 个文件（97 个 `.mjs` + 3 个 JSON 基线 + 1 个 HTML 基线，另有 `fixtures/` 目录）；
 本机工作树里还会多出一些被 `.gitignore` 排除的一次性脚本（见第四节）。按前缀区分用途：
 
 | 前缀 / 形态 | 含义 | 归宿 |
@@ -55,6 +55,7 @@ DSH/                         ← 工作区根（不是仓库根）
 | `test-console-ui.mjs` + `console-ui-*.json` / `console-ui-fixture.mjs` / `fixtures/` | 控制台**离线浏览器回归**与基线（`npm run test:console-ui` / `npm run preview:console`），说明见 [guides/CONSOLE-UI-TESTING.md](guides/CONSOLE-UI-TESTING.md) | 保留（基线只在后端契约真变时才重录） |
 | `send-*.mjs` | 面向 SnowLuma/QQ 的**真发送**小工具（`send-voice.mjs` 走桥接；`send-test-group.mjs` 发测试群） | 保留，但注意会真的发消息 |
 | `publish-song.mjs` | **成曲发布**：把训练成品按 `羽毛笔-翻唱-<歌名>.mp3` 写进语音库（原子替换同名），可选 `--remote` 用 scp 同步到线上桥接的语音库；歌单由 `src/song-library.js` 扫描语音库生成，所以发布后无需改提示词 | 保留（训练流程收尾用） |
+| `sync-song-library.mjs` | **曲库实时同步守护**：默认只把语音库里新出现/变化的成曲 scp 到线上；`--watch` 指向训练成品目录时，新音频先按规范名入库再上传。处理记录在 `state/song-sync.json`，重启不重复；逻辑在 `src/song-sync.js` | 保留（本机训练机常驻，`sync-songs.cmd` 启动） |
 | `setup-*.mjs` | **安装/初始化**：把 preset、MCP 挂载写进目标设备的 DSH（`setup-dsh.mjs`，幂等） | 保留 |
 | `verify-*.mjs` | **一致性校验**：`verify-dsh-021-adaptation.mjs`（DSH 适配；`npm run verify:adaptation`）、`verify-persona-config.mjs`（人格配置） | 保留 |
 | `probe-*.mjs` | **探针**：用来问 DSH/SnowLuma「实际支持什么」（RPC 形状、工具清单、事件流、工作区、模型、协议帧、settings 命名空间）。鉴权统一走 `probe-auth.mjs` | 保留，按需重跑 |

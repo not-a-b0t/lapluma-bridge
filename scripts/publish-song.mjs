@@ -15,11 +15,11 @@
 // 也可以直接传一个目录（只收常见音频），或用 --title 指定歌名。
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   SONG_EXTS, installLibrarySong, inferSongTitle, listLibrarySongs, normalizeSongTitle, songTitleFromFile
 } from '../src/song-library.js';
+import { uploadSongToRemote } from '../src/song-sync.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -66,36 +66,14 @@ function resolveLibraryDir() {
   return dir ? path.resolve(ROOT, String(dir)) : path.join(ROOT, 'audio');
 }
 
-function localBin(name) {
-  if (process.platform !== 'win32') return name;
-  const sys = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
-  const exe = path.join(sys, 'System32', 'OpenSSH', `${name}.exe`);
-  return fs.existsSync(exe) ? exe : name;
-}
-
 /**
  * 上传一首成品到远端语音库（scp）。
  * `--remote` 写法：`user@host:/远端/语音库/目录`（也接受反斜杠与结尾斜杠）。
  * 返回远端目标路径。失败抛错（CLI 以非 0 退出，训练脚本能感知）。
  */
 function uploadRemote(localFile, { remote, key, quiet = false }) {
-  const spec = String(remote ?? '').trim();
-  const sep = spec.indexOf(':');
-  if (sep <= 0 || sep === spec.length - 1) {
-    throw new Error('--remote 格式应为 user@host:/远端/语音库/目录');
-  }
-  const dirPart = spec.slice(0, sep + 1) + spec.slice(sep + 1).replace(/\\/g, '/').replace(/[\\/]+$/, '');
-  const remotePath = `${dirPart}/${path.basename(localFile)}`;
-  const args = ['-q', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new'];
-  if (key) args.push('-i', path.resolve(String(key)));
-  args.push(localFile, remotePath);
-  // sandbox 下 piped stdio 会被拒绝；这里只关心退出码，所以继承终端（--json/--quiet 时静默）。
-  const result = spawnSync(localBin('scp'), args, { stdio: quiet ? 'ignore' : 'inherit', windowsHide: true });
-  if (result.error) throw new Error(`scp 启动失败：${result.error.message}`);
-  if (result.status !== 0) {
-    throw new Error(`scp 上传失败（退出码 ${result.status}）${quiet ? '：去掉 --quiet/--json 重跑可看到 ssh 的具体报错' : ''}`);
-  }
-  return remotePath;
+  // 实现与实时同步守护共用（src/song-sync.js），一处维护 scp 参数与错误文案。
+  return uploadSongToRemote(localFile, { remote, key, quiet });
 }
 
 // ── 待发布文件：文件或目录（目录只收顶层音频） ───────────────────────────────

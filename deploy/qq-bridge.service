@@ -1,0 +1,40 @@
+[Unit]
+Description=QQ <-> DeepSeek Harness bridge (qq-bridge)
+Documentation=https://github.com/not-a-b0t/lapluma-bridge/blob/main/docs/guides/SERVER_DEPLOY.md
+# SnowLuma / DSH 都在同一台机器时，等网络就绪再启动即可；桥接自己会重试连不上的上游。
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 与 DSH 用同一个用户时，桥接才能读取 ~/.dsh 里的持久化签名密钥来离线铸造 Cookie。
+# 如果 DSH 跑在别的用户下，请把这里改成那个用户，或在 config.json 里显式配置 dsh.authToken。
+User=qqbridge
+Group=qqbridge
+WorkingDirectory=/opt/qq-bridge
+
+# 服务器版把「可写的运行数据」和「配置文件」都放到仓库外：
+#   /etc/qq-bridge/env            ← 环境变量（见 deploy/qq-bridge.env.example）
+#   /var/lib/qq-bridge/config.json← 运行配置（桥接会热更新白名单/令牌/端点）
+#   /var/lib/qq-bridge/state/     ← 会话映射、日志、锁、控制台令牌
+# 仓库目录保持只读，升级时 git pull + 重启即可，不会把用户数据写进代码树。
+EnvironmentFile=/etc/qq-bridge/env
+StateDirectory=qq-bridge
+StateDirectoryMode=0700
+
+ExecStart=/usr/bin/node src/bridge.js
+# SIGTERM 由 bridge.js 自己处理（保存 sessions.json + 释放单实例锁）。
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+Restart=always
+RestartSec=5
+# 桥接由 watchdog 式循环改为 systemd 托管：崩溃自动拉起，开机自启。
+# 不要重复启用 start.bat 的 5 秒循环（那是 Windows 本机版的守护方式）。
+
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

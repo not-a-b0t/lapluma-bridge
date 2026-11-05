@@ -219,6 +219,18 @@ npm start          # 或双击 start.bat（守护模式：崩溃自动重启，�
 - **重启 DSH 通常不需要动桥接**：每 5 秒探活，DSH 不可用期间收到的 QQ 消息在桥接进程内排队（最多 50 条/会话，满后丢最旧项），恢复后尝试补投。桥接进程退出会丢失内存队列；断线期间已经结束的回复暂不保证补发。
 - 修改 `config.json` / `roles/` / `state/current-role.json` 后重启桥接生效；修改 `dsh/agent-presets/`（改完要跑 `node scripts/build-agent-preset-patches.mjs` 重新生成 bundle patch）或 MCP 配置后重启 DSH 生效
 
+### 服务器部署（Linux / systemd）
+
+本机 Windows 继续用 `start.bat`。要长期跑在 Linux 服务器上时：
+
+- 跟着 **[docs/guides/SERVER_DEPLOY.md](docs/guides/SERVER_DEPLOY.md)** 走：systemd 托管（崩溃自动拉起）、
+  配置与运行数据放到仓库外、上线前自检、升级与回滚、安全清单；
+- 配置层已抽到 [`src/bridge-config.js`](src/bridge-config.js)：不设任何环境变量时行为与本机版完全一致；
+  设 `QQ_BRIDGE_CONFIG` / `QQ_BRIDGE_STATE_DIR` 即可把 `config.json` 与 `state/` 指到仓库外；
+- 上线前在服务器上跑 `node scripts/preflight-server.mjs`（只读、不打印令牌）；
+- ⚠️ SnowLuma 是 Windows 原生程序，桥接只连它、不部署它。Linux 服务器 + 远端 SnowLuma 的
+  token 前提见部署文档 §5；旧 Windows 线上目录的 watchdog 不适用于服务器版。
+
 日志示例：
 
 ```
@@ -263,6 +275,7 @@ qq-bridge/
   config.example.json   # 配置模板（脱敏占位符；真实 config.json 不入库）
   fast-persona.md       # 快速通道人设，由 roles/羽毛笔.md 生成（node scripts/build-fast-persona.mjs）
   node.cmd / start.bat / restart.bat   # Windows 启动器（start.bat 通过 node.cmd 调 node）
+  deploy/               # 服务器部署：systemd 单元 + 环境变量模板（说明见 docs/guides/SERVER_DEPLOY.md）
   docs/
     README.md           # 文档索引（每篇一句话 + 是否仍然有效 + 是否公开）
     FOLDER_MAP.md       # 目录地图与 scripts/ 命名约定
@@ -273,7 +286,7 @@ qq-bridge/
   plugins/
     qq-mode-console/    # DSH 插件：注册 qq-mode 设置命名空间（仅 host 半，UI 卡片未实现）
     qq-agent-presets/   # 生成的 preset patch + qq-tool-restrict 的唯一权威实现
-  src/                  # 桥接内核：bridge.js 主程序、DSH 客户端、3 个 MCP server、共享库（core/ 另有可单测模块）
+  src/                  # 桥接内核：bridge.js 主程序、bridge-config.js 配置层、DSH 客户端、3 个 MCP server、共享库（core/ 另有可单测模块）
   public/console.html   # 本地控制台前端（127.0.0.1:3100）
   roles/                # 人格卡（羽毛笔 / 大肥鱼 / 傲娇助手）+ refs/ 参考图
   exports/              # scripts/export-role-card-txt.mjs 生成的人格卡纯文本

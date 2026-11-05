@@ -234,8 +234,9 @@ export function readSongMeta(dir) {
     if (!title || !info || typeof info !== 'object' || Array.isArray(info)) continue;
     const singer = normalizeSinger(info.singer);
     const category = parseSongCategory(info.category);
-    if (!singer && !category) continue;
-    out[title] = { singer, category };
+    const style = String(info.style ?? '').trim();
+    if (!singer && !category && !style) continue;
+    out[title] = { singer, category, style };
   }
   return out;
 }
@@ -307,6 +308,7 @@ export function listLibrarySongs(dir) {
       title: parsed.title,
       category: parsed.category,
       singer: meta[parsed.title]?.singer || '',
+    style: meta[parsed.title]?.style || '',
       fileName: entry.name,
       path: full,
       bytes: stat.size,
@@ -365,6 +367,22 @@ export function groupLibrarySongs(songs) {
       .map(([singer, items]) => ({ singer, songs: items }))
       .sort((a, b) => b.songs.length - a.songs.length);
   }
+
+/**
+ * 按风格分组（歌单展示用）：华语流行 / 欧美流行 / 二次元游戏 / 梗曲网络 / DJ改编 / 未分类。
+ * order 传入期望的展示顺序，没出现的风格自动跳过。
+ */
+export function groupLibraryByStyle(songs, order = []) {
+  const list = Array.isArray(songs) ? songs : [];
+  const map = new Map();
+  for (const song of list) {
+    const style = String(song?.style || '').trim() || '未分类';
+    if (!map.has(style)) map.set(style, []);
+    map.get(style).push(song);
+  }
+  const keys = order && order.length ? order.filter((k) => map.has(k)).concat([...map.keys()].filter((k) => !order.includes(k))) : [...map.keys()];
+  return keys.map((style) => ({ style, songs: map.get(style) }));
+}
 
 function looseText(value) {
   return String(value ?? '')

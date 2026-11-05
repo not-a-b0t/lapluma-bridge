@@ -34,7 +34,7 @@ import { resolvePriceTable, normalizeUsage } from './model-prices.js';
 import { createTokenLedger, usageOfEvent } from './token-ledger.js';
 import { createMemoryChain } from './memory-chain.js';
 // PR #3/#15/#16：歌单的唯一事实来源是语音库目录，扫目录得到「能唱的歌」。
-import { findLibrarySong, groupLibraryBySinger, groupLibrarySongs, listLibrarySongs, listLibrarySongTitles } from './song-library.js';
+import { findLibrarySong, groupLibraryBySinger, groupLibraryByStyle, groupLibrarySongs, listLibrarySongs, listLibrarySongTitles } from './song-library.js';
 // 配置层（读取/规范化/原子回写 + 部署路径解析）已抽到独立模块（PR #17）。
 // 这里只 import 纯函数；loadConfig 仍留在本文件 —— 服务器版有 socialV2/fastReply/voice/
 // memoryChain 等专属配置，不能直接用仓库里的通用版本。
@@ -12259,21 +12259,25 @@ try {
       const all = listLibrarySongs(vc.dir);
       if (!all.length) { await replyText('曲库现在是空的。'); return true; }
       const covers = all.filter((s) => s.category !== '纯音乐');
-      const bySinger = groupLibraryBySinger(covers);
-      const lines = bySinger.map((g) => `【${g.singer}】${g.songs.map((s) => s.title).join("、")}`);
+      const STYLE_ORDER = ['华语流行', '欧美流行', '二次元游戏', '梗曲网络', 'DJ改编', '未分类'];
+      const byStyle = groupLibraryByStyle(covers, STYLE_ORDER);
+      // 简洁版：只报「风格 + 数量 + 歌手」，不逐首列；想细看可以问某个歌手。
+      const lines = byStyle.map((g) => {
+        const singers = [...new Set(g.songs.map((s) => s.singer).filter(Boolean))];
+        return `【${g.style}】${g.songs.length} 首${singers.length ? '：' + singers.join('、') : ''}`;
+      });
       const inst = all.filter((s) => s.category === '纯音乐');
-      if (inst.length) lines.push(`【纯音乐】${inst.map((s) => s.title).join("、")}`);
-      await replyText('能唱的有：\n' + lines.join('\n'));
-      log(`[fast] ${key} 歌单查询已直接回复（${bySinger.length} 位歌手 + ${inst.length} 首纯音乐）`);
+      if (inst.length) lines.push(`【纯音乐】${inst.length} 首：${inst.map((s) => s.title).join('、')}`);
+      await replyText('能唱的有（想看某个歌手的歌，直接说「周杰伦的歌」）：\n' + lines.join('\n'));
+      log(`[fast] ${key} 歌单查询已直接回复（${byStyle.length} 类 + ${inst.length} 首纯音乐）`);
       return true;
     }
 
     // ② 点歌：查库 → 直接发语音
     const hit = findLibrarySong(vc.dir, text);
     if (!hit || !hit.fileName) {
-      const titles = listLibrarySongTitles(vc.dir) || [];
-      await replyText(`没找到「${text}」这首；能唱的：${titles.join("、")}`);
-      log(`[fast] ${key} 点歌「${text}」未命中，已回歌单`);
+      await replyText(`没唱过「${text}」这首。可以说：歌单 / 周杰伦的歌 / 来首随机的`);
+      log(`[fast] ${key} 点歌「${text}」未命中，已提示用法`);
       return true;
     }
     await sendVoiceForV2(key, hit.fileName, { label: '', verify: null, readback: false, audio: null });

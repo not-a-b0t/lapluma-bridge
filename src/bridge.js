@@ -1982,10 +1982,31 @@ async function main() {
    * 所以后续仍然走 resolveVoicePathForV2 的安全边界（AI 只能发库内文件）。
    * 没有配置 socialV2.voice.ttsUrl 时直接报错，不会静默退回语音库。
    */
+  // ── TTS 熔断（移植自 main）───────────────────────────────────────────────
+  // 语音合成跑在操作者本机（走反向 SSH 隧道）。本机关机后隧道断开，每次语音请求都会
+  // 连接失败；不熔断的话，模型会按「被要求语音就必须发」的规则反复重试，拖慢回复又刷日志。
+  const TTS_COOLDOWN_MS = 10 * 60 * 1000;
+  let ttsCircuit = { until: 0, fails: 0, loggedAt: 0 };
+  function ttsCircuitOpen() { return Date.now() < ttsCircuit.until; }
+  function ttsCircuitRemainMin() { return Math.max(1, Math.ceil((ttsCircuit.until - Date.now()) / 60000)); }
+  function ttsCircuitFail(reason) {
+    ttsCircuit.fails += 1;
+    ttsCircuit.until = Date.now() + TTS_COOLDOWN_MS;
+    if (Date.now() - ttsCircuit.loggedAt > TTS_COOLDOWN_MS) {
+      ttsCircuit.loggedAt = Date.now();
+      log(`[voice] 语音合成不可用，暂停 ${TTS_COOLDOWN_MS / 60000} 分钟（${String(reason).slice(0, 100)}）`);
+    }
+  }
+  function ttsCircuitReset() {
+    if (ttsCircuit.fails) log('[voice] 语音合成已恢复');
+    ttsCircuit = { until: 0, fails: 0, loggedAt: 0 };
+  }
+
   async function sendVoiceByTtsForV2(key, text, { label = '', verify = null, readback = false, audio = null, vc, mode = 'tts', song = '', clip = false } = {}) {
     const say = String(text ?? '').trim();
     if (!say && !clip) throw new Error(`${mode}: 后面要跟要说的话`);
     if (!vc.ttsUrl) throw new Error('TTS 未配置（socialV2.voice.ttsUrl 为空）；只能用语音库里的现成文件');
+    if (ttsCircuitOpen()) throw new Error(`TTS 已暂停（本机语音服务不可用），约 ${ttsCircuitRemainMin()} 分钟后再试`);
     if (say.length > 300) throw new Error(`tts: 文本太长（${say.length} 字，最多 300）`);
 
     const endpoint = mode === 'sing' ? vc.ttsUrl.replace(/\/tts\/?$/, '/sing') : vc.ttsUrl;
@@ -1999,6 +2020,7 @@ async function main() {
         signal: AbortSignal.timeout(180000)
       });
     } catch (error) {
+      ttsCircuitFail(error?.message ?? error);
       throw new Error(`TTS 服务连不上（${endpoint}）：${error?.message ?? error}`);
     }
     if (!res.ok) {
@@ -2007,6 +2029,7 @@ async function main() {
     }
     const buf = Buffer.from(await res.arrayBuffer());
     if (!buf.length) throw new Error('TTS 返回了空音频');
+    ttsCircuitReset();
 
     const outDir = path.join(vc.dir, 'tts');
     fs.mkdirSync(outDir, { recursive: true });

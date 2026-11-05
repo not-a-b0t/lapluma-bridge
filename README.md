@@ -259,30 +259,32 @@ npm run self-test
 
 ```
 qq-bridge/
+  README.md / README.en.md / RULES.md / AGENTS.md / LICENSE   # 入口文档、agent 规则与许可证
   config.example.json   # 配置模板（脱敏占位符；真实 config.json 不入库）
-  README.md / README.en.md / RULES.md   # 根目录只留这三个文档，其余全在 docs/
+  fast-persona.md       # 快速通道人设，由 roles/羽毛笔.md 生成（node scripts/build-fast-persona.mjs）
+  node.cmd / start.bat / restart.bat   # Windows 启动器（start.bat 通过 node.cmd 调 node）
   docs/
-    README.md           # 文档索引（每篇一句话 + 是否仍然有效）
-    FOLDER_MAP.md       # 目录结构与 scripts/ 命名约定
-    guides/             # 面向使用者/运维：PROJECT_GUIDE / DSH_SETUP / VOICE / TOKEN_USAGE_CONSOLE / CONSOLE-UI-TESTING
-    design/             # 设计与规划：GEN2_SIMULATION_PLAN / SOCIAL_MODE_PLAN / DSH_QQ_TOOLS_PLAN / 真人语感策略
-    research/           # 调研：SnowLuma功能调研 / QQ消息免打扰 / 表情包能力 / 本地模型选型
-    audits/             # 审查与优化报告（体检、控制台、token）
-    legacy/             # 历史归档（已被取代或问题已全部修复的旧报告）
-  audio/                # 语音库：把准备好的音频放这里，可作 QQ 语音发出（用法见 docs/README.md 文档索引）
-  dsh/agent-presets/    # qq-chat / qq-chat-v2 的 DSH agent preset 模板
-  plugins/qq-mode-console  # DSH 插件：注册 qq-mode 设置命名空间（仅 host 半，UI 卡片未实现）
-  src/
-    bridge.js           # 主程序
-    song-library.js     # 语音库成曲：命名规范 / 歌单扫描 / 按歌名查找 / 发布入库
-    dsh-client.js       # Node 版 DSH API 客户端（WS 下行）
-    md-to-plain.js      # Markdown → QQ 纯文本
-    self-test.js        # DSH 侧自测
-  scripts/              # 测试/运维脚本（含 postinstall 的 patch-snowluma-sdk.mjs）
-    publish-song.mjs    # 训练成品按 `羽毛笔-翻唱-<歌名>.mp3` 入库（可选 scp 同步线上语音库）
-    patch-snowluma-sdk.mjs  # 修补 SDK 的 ESM 打包 bug（postinstall 自动执行）
-  state/                # 运行时数据（不入库）
+    README.md           # 文档索引（每篇一句话 + 是否仍然有效 + 是否公开）
+    FOLDER_MAP.md       # 目录地图与 scripts/ 命名约定
+    guides/             # 公开文档：DSH 安装 / 0.2.0、0.2.1 适配 / 控制台 / 安全基线 / SVG / 隐私
+    reference/          # 参考数据：SnowLuma API 工具清单快照（维护 qq_* 工具时对照）
+    design/ research/ audits/ legacy/   # 仅本机（.gitignore 排除，GitHub 上不可见）
+  dsh/agent-presets/    # qq-chat / qq-chat-v2 preset 的权威源（patch 由 scripts/build-agent-preset-patches.mjs 生成）
+  plugins/
+    qq-mode-console/    # DSH 插件：注册 qq-mode 设置命名空间（仅 host 半，UI 卡片未实现）
+    qq-agent-presets/   # 生成的 preset patch + qq-tool-restrict 的唯一权威实现
+  src/                  # 桥接内核：bridge.js 主程序、DSH 客户端、3 个 MCP server、共享库（core/ 另有可单测模块）
+  public/console.html   # 本地控制台前端（127.0.0.1:3100）
+  roles/                # 人格卡（羽毛笔 / 大肥鱼 / 傲娇助手）+ refs/ 参考图
+  exports/              # scripts/export-role-card-txt.mjs 生成的人格卡纯文本
+  assets/               # 图片等静态资源
+  scripts/              # 测试 / 探针 / 运维脚本（命名约定见 FOLDER_MAP）
+  state/  audio/  config.json   # 运行时数据、语音库、真实配置（.gitignore，不入库）
 ```
+
+> 文档可见性：GitHub 上只有 `docs/README.md`、`docs/FOLDER_MAP.md`、`docs/guides/` 中的公开几篇
+> 与 `docs/reference/`；`design/`、`research/`、`audits/`、`legacy/`、`guides/PROJECT_GUIDE.md`、
+> `guides/VOICE.md` 被 `.gitignore` 排除，只在本机可见（原因见 [docs/README.md](docs/README.md)）。
 
 > 🎤 **独立的「发语音」工具不在这里**：它是仓库上一级的 [`../voice-tool/`](../voice-tool/)（`voice-cli.mjs` /
 > `voice-gui.mjs` / `public/voice.html` / `发语音.cmd`）。图形界面双击上一级的「发语音-图形界面.cmd」。

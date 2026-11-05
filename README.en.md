@@ -10,9 +10,9 @@
 >
 > The default branch `main` **is** this version — a plain `git clone` gets it, no branch switching needed.
 
-For the detailed Chinese guide, see **[docs/guides/PROJECT_GUIDE.md](docs/guides/PROJECT_GUIDE.md)**.
-The documentation index (one line per doc, with "still current?" notes) is **[docs/README.md](docs/README.md)**;
-the repository/folder and script-naming conventions are in **[docs/FOLDER_MAP.md](docs/FOLDER_MAP.md)**.
+The documentation index (one line per doc, with "still current?" and "published / local-only" notes)
+is **[docs/README.md](docs/README.md)**; the full `PROJECT_GUIDE.md` is local-only and not published.
+The repository/folder and script-naming conventions are in **[docs/FOLDER_MAP.md](docs/FOLDER_MAP.md)**.
 
 ## Architecture
 
@@ -109,25 +109,27 @@ Then restart DSH. See [docs/guides/DSH_SETUP.md](docs/guides/DSH_SETUP.md) for d
 
 ```
 qq-bridge/
+  README.md / README.en.md / RULES.md / AGENTS.md / LICENSE   # entry docs, agent rules, licence
   config.example.json   # sanitized config template (real config.json is not in repo)
+  fast-persona.md       # fast-channel persona, generated from roles/羽毛笔.md
+  node.cmd / start.bat / restart.bat   # Windows launchers
   docs/
-    README.md           # documentation index (one line per doc + "still current?" notes)
+    README.md           # documentation index (one line per doc + "still current?" + published/local marker)
     FOLDER_MAP.md       # folder layout and scripts/ naming conventions
-    guides/             # user/operator facing: PROJECT_GUIDE, DSH_SETUP, VOICE, TOKEN_USAGE_CONSOLE, CONSOLE-UI-TESTING
-    design/             # design & planning docs
-    research/           # investigation notes
-    audits/             # review / optimisation reports
-    legacy/             # archived docs that were superseded
-  dsh/agent-presets/    # qq-chat / qq-chat-v2 DSH agent preset templates
-  plugins/qq-agent-presets  # DSH bundle: generates the qq-chat / qq-chat-v2 preset patch rows + the shared tool guard
-  plugins/qq-mode-console  # DSH plugin: exposes the qq-mode settings namespace (host half only; no UI card yet)
-  src/                  # bridge core and MCP servers
-  public/
-    console.html        # local web console
-  roles/                # persona cards
-  assets/               # images (the intro video ships as a release asset, not in the repo)
-  scripts/              # tests and helper scripts
-  state/                # runtime data (not in repo)
+    guides/             # public docs: setup, DSH 0.2.0/0.2.1 adaptation, console, security, SVG, privacy
+    reference/          # reference data: SnowLuma API tool catalog snapshot
+    design/ research/ audits/ legacy/   # local-only docs (gitignored, not published)
+  dsh/agent-presets/    # authoritative qq-chat / qq-chat-v2 preset sources (patches are generated)
+  plugins/
+    qq-mode-console/    # DSH plugin: exposes the qq-mode settings namespace (host half only; no UI card yet)
+    qq-agent-presets/   # generated preset patch rows + the shared tool guard
+  src/                  # bridge core: bridge.js, DSH client, three MCP servers, shared libraries (plus core/)
+  public/console.html   # local web console front end (127.0.0.1:3100)
+  roles/                # persona cards + reference images in refs/
+  exports/              # generated plain-text persona-card exports
+  assets/               # static assets (images; the intro video ships as a release asset, not in the repo)
+  scripts/              # tests, probes and operator scripts (naming conventions in FOLDER_MAP.md)
+  state/  audio/  config.json   # runtime data, voice library, real config (gitignored)
 ```
 
 The standalone **voice sender tool** (`voice-cli.mjs`, `voice-gui.mjs`, `public/voice.html`, `发语音.cmd`)
@@ -136,7 +138,7 @@ lives in the sibling folder **`../voice-tool/`** — it only needs SnowLuma, and
 
 ## Testing
 
-`npm run test:audit` runs isolated regression tests without production credentials, DSH, or QQ messages. The detailed audit is in [docs/audits/AUDIT_REPORT_2026-09-20.md](docs/audits/AUDIT_REPORT_2026-09-20.md) (Chinese); the 2026-09-18 one it superseded is archived in [docs/legacy/](docs/legacy/).
+`npm run test:audit` runs isolated regression tests without production credentials, DSH, or QQ messages. The detailed audit reports are local-only (excluded from the published repo by `.gitignore`); start from [docs/README.md](docs/README.md) for what is published.
 
 After upgrading, legacy QQ session mappings without permission metadata are recreated once. Mode or preset changes also retire the old mapping and recreate the session on the next message; DSH history is retained.
 

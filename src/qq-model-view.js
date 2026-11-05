@@ -1,5 +1,5 @@
-// 只压缩「给模型看」的视图。存储的消息与控制台/API 数据保留原始字段，
-// 供展示、取媒体和排障使用。
+// Only the model-facing view is compacted. Stored messages and console/API data
+// retain the original fields for display, media retrieval and troubleshooting.
 const DEFAULT_FALSE_FIELDS = new Set([
   'quoteTargetIsSelf', 'isOwner', 'isSelf', 'hasMedia', 'hasForward'
 ]);
@@ -65,13 +65,13 @@ function compactMedia(media, canResolveByMessage) {
   return media.map((item, index) => {
     if (!isRecord(item)) return item;
     const result = { ...item };
-    // 本地 seq 是桥接层的消息句柄，qq_get_message_images 接受它。
-    // 被转发的节点只有 messageSeq，可能无法在本地解析：保留它们的传输引用，
-    // 即使它们恰好也带 messageId。
+    // A local seq is a bridge message handle accepted by qq_get_message_images.
+    // Forwarded nodes only have messageSeq, and may not be locally resolvable:
+    // keep their transport references, even when they happen to have messageId.
     if (canResolveByMessage) {
       delete result.file;
       delete result.url;
-      // 与图片工具的一基序号保持一致；绝不增删或重排条目。
+      // Match the image tool's one-based ordering; never filter/reorder items.
       if (result.index == null) result.index = index + 1;
     } else if (result.file === result.url) {
       delete result.file;
@@ -86,8 +86,8 @@ function compactMedia(media, canResolveByMessage) {
 export function compactModelMessage(message, opts = {}) {
   if (!isRecord(message)) return message;
   const result = { ...message };
-  // 不做裁剪或截断：不同的 plain 文本可能包含已解析的引用上下文，
-  // 而 tail 可能带着长消息在 text 中缺失的结尾。
+  // No trimming or truncation: differing plain text can contain resolved quote
+  // context, and tail can carry the end of a long message absent from text.
   const seenText = new Set();
   for (const key of ['text', 'plain', 'tail']) {
     if (typeof result[key] !== 'string') continue;

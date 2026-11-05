@@ -360,26 +360,40 @@ export function looksLikeImageBuffer(buf) {
   return false;
 }
 
-/** 抓取图片字节并返回 Buffer（带 SSRF 防护，且校验确实为图片）。 */
-export async function safeFetchBuffer(urlString, maxBytes = 8 * 1024 * 1024) {
+async function fetchBufferCore(urlString, maxBytes, requireImage) {
   validateLimit(maxBytes, 'maxBytes');
   const MAX_REDIRECTS = 5;
   let { url, addresses } = await validateFetchUrl(urlString);
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     const result = await requestOnce(url, addresses, maxBytes, true);
-    if ([301, 302, 303, 307, 308].includes(result.statusCode)) {
+    if (REDIRECT_STATUSES.has(result.statusCode)) {
       if (!result.redirect) throw new Error(`重定向缺少 Location: ${result.statusCode}`);
       const next = new URL(result.redirect, url).toString();
       ({ url, addresses } = await validateFetchUrl(next));
       continue;
     }
     if (result.statusCode < 200 || result.statusCode >= 300) {
-      throw new Error(`图片抓取失败：HTTP ${result.statusCode}`);
+      throw new Error(`${requireImage ? '图片抓取失败' : '媒体抓取失败'}：HTTP ${result.statusCode}`);
     }
-    if (!looksLikeImageBuffer(result.buffer)) {
+    if (requireImage && !looksLikeImageBuffer(result.buffer)) {
       throw new Error(`抓取内容不是有效图片（PNG/JPEG/GIF/WebP）`);
     }
     return { url: url.toString(), statusCode: result.statusCode, buffer: result.buffer };
   }
   throw new Error('重定向次数过多，已停止');
+}
+
+/** 抓取图片字节并返回 Buffer（带 SSRF 防护，且校验确实为图片）。 */
+export async function safeFetchBuffer(urlString, maxBytes = 8 * 1024 * 1024) {
+  return fetchBufferCore(urlString, maxBytes, true);
+}
+
+/**
+ * 抓取任意二进制（语音/视频等），不做图片签名校验；SSRF / 大小 / 超时防护与 safeFetchBuffer 完全一致。
+ *
+ * 为什么需要它：QQ 视频直链是 MP4（不少还是 H.265），走 safeFetchBuffer 会被
+ * 「抓取内容不是有效图片」直接拒掉 —— 于是视频抽帧永远只报「拿不到媒体文件」。
+ */
+export async function safeFetchBinary(urlString, maxBytes = 8 * 1024 * 1024) {
+  return fetchBufferCore(urlString, maxBytes, false);
 }

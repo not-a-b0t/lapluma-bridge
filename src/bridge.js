@@ -24,15 +24,14 @@ import { compactModelMessage, describeAge } from './qq-model-view.js';
 import { buildBiliBriefBlock } from './bili-brief.js';
 import { safeFetchBuffer, safeFetchBinary, looksLikeImageBuffer } from './safe-fetch.js';
 import { normalizeImageForModel } from './media-normalize.js';
-import { AUDIO_EXTS, cleanupTemp, describeAudio, formatBytes, formatDuration, inspectAudio, listAudioFiles, parseTargetKey, processAudioVolume, resolveAudioProcessing, resolveAudioSource, resolveFfmpeg, safeJoinLibrary } from './send-voice-lib.js';
-// 歌单的唯一事实来源是语音库目录：扫目录得到「能唱的歌」，发布脚本按同一规范入库。
-import { findLibrarySong, listLibrarySongTitles } from './song-library.js';
+import { AUDIO_EXTS, cleanupTemp, describeAudio, formatBytes, formatDuration, inspectAudio, listAudioFiles, parseTargetKey, processAudioVolume, resolveAudioProcessing, resolveAudioSource, safeJoinLibrary } from './send-voice-lib.js';
 import { discoverSnowLumaConnection, persistSnowLumaEndpoint, persistToken } from './snowluma-conn.js';
 import { SVG_MOTIONS, renderSvgPng, renderSvgVideo } from './svg-render.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { extractForwardIds, forwardIdFromData, sanitizeForwardId, formatForwardResponse } from './forward.js';
-import { normalizeUsage, resolvePriceTable } from './model-prices.js';
+import { resolvePriceTable, normalizeUsage } from './model-prices.js';
 import { createTokenLedger, usageOfEvent } from './token-ledger.js';
+import { createMemoryChain } from './memory-chain.js';
 import {
   loadSlang,
   saveSlang,
@@ -71,6 +70,7 @@ const SOCIAL_V2_FILE = path.join(STATE_DIR, 'social-v2.json');
 // 单独一个文件：它属于操作者配置，不能随 social-v2.json 的会话状态一起被重置清掉。
 const INITIAL_PROMPTS_FILE = path.join(STATE_DIR, 'initial-prompts.json');
 const STICKER_FILE = path.join(STATE_DIR, 'stickers.json');
+const REMINDER_FILE = path.join(STATE_DIR, 'reminders.json');
 const FEEDBACK_FILE = path.join(STATE_DIR, 'feedback.json');
 const TOOL_LOG_FILE = path.join(STATE_DIR, 'tool-calls.jsonl');
 const TOKEN_USAGE_FILE = path.join(STATE_DIR, 'token-usage.jsonl');
@@ -387,9 +387,7 @@ function validateRoleContent(raw) {
 }
 
 function readRoleContent(name) {
-  // 行尾规范化：角色卡常被外部编辑器写成 CRLF/混合行尾，而 role-card.js 的
-  // 小节标题正则（`.` 不匹配 \r）会因此漏认标题——所有读卡入口统一把行尾转成 \n。
-  return fs.readFileSync(roleFilePath(name), 'utf8').replace(/\r\n?/g, '\n');
+  return fs.readFileSync(roleFilePath(name), 'utf8');
 }
 
 function writeRoleContent(name, content) {
@@ -656,26 +654,6 @@ function normalizeIdList(value) {
   return value.map((v) => String(v).trim()).filter((v) => /^\d+$/.test(v));
 }
 
-// 唤醒关键词只应指向机器人本人。DeepSeek 时代的历史别名（角色卡已改成「羽毛笔」）
-// 会把「聊模型/AI 话题」误判成「叫机器人」：群里说“deepseek 真强”“AI 好用吗”
-// 都会把它唤醒。这里集中维护必须剔除的旧别名；加载旧配置、旧会话状态和
-// 新增唤醒条件时都过一遍，保证升级后无需手工清理 social-v2.json。
-const LEGACY_SELF_ALIAS_KEYWORDS = new Set([
-  'deepseek', 'deepseek v3', 'deepseek r1', '小鲸鱼', '鲸鱼', '大肥鱼',
-  '深度求索', 'ds', 'd老师', 'd指导', 'd师傅', 'ai'
-]);
-function stripLegacyWakeKeywords(value) {
-  if (!Array.isArray(value)) return [];
-  const out = [];
-  for (const raw of value) {
-    const text = String(raw ?? '').trim();
-    if (!text) continue;
-    if (LEGACY_SELF_ALIAS_KEYWORDS.has(text.toLowerCase())) continue;
-    if (!out.includes(text)) out.push(text);
-  }
-  return out;
-}
-
 // ── 配置 ────────────────────────────────────────────────────────────────────
 function loadConfig() {
   const p = path.join(ROOT, 'config.json');
@@ -765,8 +743,7 @@ function loadConfig() {
       surrenderProbability: 0,        // 已弃用：桥接不再直接生成退让短句（避免割裂），保留字段兼容旧配置
       // 摘要与展示
       maxReplyChars: 500,             // 单条 QQ 消息安全长度上限（防 AI 出 bug；分句交给 AI 用空格控制）
-      // 只保留真正指向机器人的称呼；DeepSeek 时代的别名已废弃，见 stripLegacyWakeKeywords。
-      mustReplyKeywords: ['羽毛笔', '在吗'],
+      mustReplyKeywords: ['羽毛笔', '拉珐', '席尔瓦', '在吗'],
       // 真人式多消息分条发送：按空格分句，AI 用空格表示“这里要分成下一条”
       burstEnabled: true,             // 总开关：是否允许按空格拆成多条 QQ 消息
       burstIntervalMinMs: 1000,       // 条间随机间隔下限（毫秒）
@@ -808,7 +785,8 @@ function loadConfig() {
         setStickerRemark: false,
         stickerNote: true,
         collectSticker: true,
-        getSelfImage: true
+        getSelfImage: true,
+        remind: true
       },
       wake: {
         defaultMode: 'diving',
@@ -820,9 +798,7 @@ function loadConfig() {
         recommendedSleepMinMs: 300000,
         recommendedSleepMaxMs: 7200000,
         recommendedProbability: 0.05,
-        // 只推荐会指向机器人本人的关键词。@/QQ 昵称已由 atMention/nameMention 覆盖，
-        // 不把模型名、AI 话题词写成唤醒词，避免群聊聊到 DeepSeek 时被反复唤醒。
-        recommendedKeywords: ['羽毛笔'],
+        recommendedKeywords: ['小鲸鱼', 'DeepSeek', 'deepseek', 'DS', 'D老师', 'd老师', 'D指导', 'd指导', 'D师傅', 'd师傅', '深度求索', '大肥鱼', '鲸鱼', 'DeepSeek V3', 'DeepSeek R1', 'R1'],
         recommendedAtMention: true,
         recommendedNameMention: true,
         recommendedQuestion: true,
@@ -936,6 +912,7 @@ function loadConfig() {
     stickerNote: true,
     collectSticker: true,
     getSelfImage: true,
+    remind: true,
     sendVoice: false,
     ...(cfg.socialV2.tools ?? {})
   };
@@ -1006,11 +983,6 @@ function loadConfig() {
       : 2000;
   }
 
-  // 旧 config.json / 控制台保存过 DeepSeek 别名（见 stripLegacyWakeKeywords）：
-  // 在内存配置里剔除，控制台不再把这些词写回；旧会话状态在 loadSocialV2State 里单独过滤。
-  cfg.social.mustReplyKeywords = stripLegacyWakeKeywords(cfg.social.mustReplyKeywords);
-  cfg.socialV2.wake.recommendedKeywords = stripLegacyWakeKeywords(cfg.socialV2.wake.recommendedKeywords);
-
   // DSH 0.1.7 起 launch token 是**每进程现生成的 32 字节随机数，只存在内存里**，
   // 不落盘、不可推导；只有启动器把 `dsh web` 的 stdout 重定向到文件时才能从日志读到。
   // 所以这里发现的 token 只是兜底，主路径是客户端用 ~/.dsh 里持久化的签名密钥
@@ -1022,8 +994,8 @@ function loadConfig() {
   // 思考强度可能被手工改成非法值（config.json 是用户可编辑的）。DeepSeek 适配器对非法值
   // 会硬拒绝，若直接透传会让每个会话的 selectModel 每次都失败；这里统一规范化并告警。
   try {
-    if (cfg.dsh.skipReasoningEffort === true) { cfg.dsh.reasoningEffort = ''; }
-    else cfg.dsh.reasoningEffort = normalizeReasoningEffort(cfg.dsh.reasoningEffort ?? REASONING_EFFORT_DEFAULT);
+    cfg.dsh.reasoningEffort = normalizeReasoningEffort(cfg.dsh.reasoningEffort ?? REASONING_EFFORT_DEFAULT);
+    // 配置重载是 60s 周期性的，这里不打日志（启动处已打一条）。
   } catch (error) {
     log(`⚠️ config.json 的 dsh.reasoningEffort「${cfg.dsh.reasoningEffort}」非法，已回退 ${REASONING_EFFORT_DEFAULT}（${error?.message ?? error}）`);
     cfg.dsh.reasoningEffort = REASONING_EFFORT_DEFAULT;
@@ -1289,8 +1261,8 @@ async function segmentsToText(segments, options = {}) {
       // 市场表情（mface）在部分网关实现里出现：有 summary 就用它，别让模型只看到 "[mface]"。
       case 'mface': out.push(`[表情${d.summary ? `:${d.summary}` : ''}]`); break;
       case 'image': out.push('[图片]'); break;
-      case 'record': out.push('[语音（对方发的语音，要听内容就调 qq_transcribe_voice）]'); break;
-      case 'video': out.push('[视频（对方发的视频，要看内容就调 qq_video_frames）]'); break;
+      case 'record': out.push('[语音]'); break;
+      case 'video': out.push('[视频]'); break;
       case 'file': out.push(`[文件${d.name ?? ''}]`); break;
       case 'reply': {
         // 引用/回复段：默认解析成「被引用人 + 原文」，让 AI 能判断这句话是对谁说的；
@@ -1377,30 +1349,20 @@ function extractMediaFromSegments(segments) {
         summary: sanitizeMediaSummary(d.summary),
         ...emojiFields
       });
+    } else if (seg.type === 'video') {
+      // QQ 视频段：只记定位信息（file/url/duration），真正下载+抽帧由 /api/media/video 按需触发。
+      media.push({
+        kind: 'video',
+        file: String(d.file ?? ''),
+        url: String(d.url ?? ''),
+        summary: sanitizeMediaSummary(d.summary),
+        ...(d.duration != null ? { duration: Number(d.duration) } : {})
+      });
     } else if (seg.type === 'face') {
       media.push({
         kind: 'face',
         faceId: String(d.id ?? ''),
         url: String(d.url ?? ''),
-        summary: sanitizeMediaSummary(d.summary)
-      });
-    } else if (seg.type === 'record') {
-      // 语音条：只记定位信息，真正下载/转写由 qq_transcribe_voice 按需触发
-      media.push({
-        kind: 'record',
-        file: String(d.file ?? ''),
-        url: String(d.url ?? ''),
-        duration: d.duration != null && Number.isFinite(Number(d.duration)) ? Number(d.duration) : null,
-        summary: sanitizeMediaSummary(d.summary)
-      });
-    } else if (seg.type === 'video') {
-      // 视频：file 是网关缓存名，url 是 QQ CDN 直链（两个都可能缺）
-      media.push({
-        kind: 'video',
-        file: String(d.file ?? ''),
-        url: String(d.url ?? ''),
-        duration: d.duration != null && Number.isFinite(Number(d.duration)) ? Number(d.duration) : null,
-        thumb: String(d.thumb ?? ''),
         summary: sanitizeMediaSummary(d.summary)
       });
     }
@@ -1436,6 +1398,26 @@ const REJECT_WORDS = new Set(['拒绝', '不同意', '不允许', '驳回', 'no'
 let stateDirHardened = null;
 
 // ── 主流程 ──────────────────────────────────────────────────────────────────
+// ── 自身被覆盖监测：另一个会话重建 bridge.js 时提醒 owner ────────────────
+// 部署时写 state/.deploying 标记，自己人的替换不吵；其它来源的替换发一条 QQ。
+function startSelfHashWatch() {
+  const own = path.resolve(process.argv[1] || __filename);
+  let baseline = null;
+  try { baseline = crypto.createHash('sha1').update(fs.readFileSync(own)).digest('hex').slice(0, 16); } catch { return; }
+  let alerted = false;
+  setInterval(() => {
+    try {
+      const now = crypto.createHash('sha1').update(fs.readFileSync(own)).digest('hex').slice(0, 16);
+      if (now === baseline || alerted) return;
+      alerted = true;
+      const deploying = fs.existsSync(path.join(STATE_DIR, '.deploying'));
+      log(`[self] bridge.js 已被替换（${baseline} -> ${now}）${deploying ? '（本次是我们自己的部署）' : ''}`);
+      // 按用户要求：只记录，不主动发 QQ 报警
+      if (!deploying) log('[self] 已记录覆盖事件到 bridge-conflict.log（不主动报警）');
+    } catch {}
+  }, 30000).unref?.();
+}
+
 async function main() {
   const cfg = loadConfig();
   fs.mkdirSync(STATE_DIR, { recursive: true });
@@ -1875,6 +1857,7 @@ async function main() {
       isSelf: true,
       at: Date.now()
     };
+    entry.time = entry.at;
     st.recentMessages.push(entry);
     if (st.recentMessages.length > 200) st.recentMessages = st.recentMessages.slice(-200);
     st.lastAiReplyAt = entry.at;
@@ -1926,25 +1909,6 @@ async function main() {
    * AI 通道入口：解析引用 → 限流 → 发送 → 记账 → 回读校验。
    * 返回 { messageId, detail, verified, readback }。
    */
-  function coverAudioDir() {
-    // 语音库目录以配置为准（socialV2.voice.dir，默认 audio/）；
-    // 以前这里写死 ROOT/audio，换了目录后歌单和播放会各看一个地方。
-    return voiceCfg().dir;
-  }
-
-  // 歌单 = 语音库里的成曲（命名规范 `羽毛笔-翻唱-<歌名>.mp3`，兼容历史 `羽毛笔-RVC-`）。
-  // 每次拼提示词都重新扫目录，所以训练出的新歌入库后立刻出现在所有会话里。
-  function listCoverSongs() {
-    return listLibrarySongTitles(coverAudioDir());
-  }
-
-  // 从语音库里按歌名找完整翻唱歌（精确 → 忽略大小写/空格 → 问句包含）。
-  // 返回实际文件条目：不能再用歌名反推文件名，否则历史前缀 / 非 mp3 成品会点不响。
-  function findCoverFile(name) {
-    const found = findLibrarySong(coverAudioDir(), name);
-    return found ? { song: found.title, file: found.path } : null;
-  }
-
   async function sendVoiceForV2(key, voiceRef, { label = '', verify = null, readback = false, audio = null } = {}) {
     const vc = voiceCfg();
     if (!vc.enabled) throw new Error('语音功能已关闭（socialV2.voice.enabled=false）');
@@ -1953,27 +1917,24 @@ async function main() {
     if (voiceMode) {
       let spoken = rawVoiceRef.replace(/^(?:tts|sing)[:：]\s*/i, '');
       let song = '';
+      let clip = false;
       if (voiceMode === 'sing') {
-        // 点歌：只发训练好的整首翻唱（RVC），忽略歌词。
-        // 以前这里会送进 TTS 现唱 5~7 秒，音色会掺原唱，听着像两个人叠唱。
-        const want = String(spoken).replace(/[|｜][\s\S]*$/, '').trim();
-        const cover = findCoverFile(want);
-        if (!cover) {
-          const all = listCoverSongs();
-          throw new Error(
-            `没有「${want || '这首'}」的翻唱。现在能放：${all.length ? all.join('、') : '（暂无）'}。` +
-            `要听就说要听哪一首，别给歌词——我不会照着词现唱，只会放已经做好的整首。`
-          );
-        }
-        voiceBudgetCheck(key, vc);
-        const sentCover = await sendVoiceV2(key, cover.file, { guard: true, audit: true, audio });
-        voiceBudgetCommit(key);
-        recordVoiceSentV2(key, sentCover, label);
-        log(`[voice] ${key} 已发送翻唱 ${path.basename(cover.file)} (${sentCover.detail})`);
-        appendActivity(`${key} [voice] 发送翻唱 ${path.basename(cover.file)}`);
-        return { ...sentCover, file: cover.file, song: cover.song, readback: null };
+        // `sing:歌名|歌词`：指定参考歌曲；不写歌名就用默认参考（雨爱）
+        const m = /^([^|｜\r\n]{1,24})[|｜]([\s\S]+)$/.exec(spoken);
+        if (m) { song = m[1].trim(); spoken = m[2].trim(); }
+        if (/^(片段|clip|片段版)$/i.test(spoken.trim())) { clip = true; spoken = ''; }
       }
-      return await sendVoiceByTtsForV2(key, spoken, { label, verify, readback, audio, vc, mode: voiceMode, song });
+      // `sing:<歌名>`：如果已经有 RVC 换声好的成品，直接点播成品（原曲旋律 + 她的音色），不再现场合成
+      if (voiceMode === 'sing' && spoken && !/[|｜]/.test(rawVoiceRef)) {
+        // 语音库统一后成品叫「羽毛笔-翻唱-<歌名>.mp3」，兼容旧的「羽毛笔-<歌名>.mp3」
+        for (const coverName of [`羽毛笔-翻唱-${spoken}.mp3`, `羽毛笔-${spoken}.mp3`]) {
+          try {
+            if (fs.existsSync(path.join(vc.dir, coverName))) {
+              return await sendVoiceForV2(key, coverName, { label, verify, readback, audio });
+            }
+          } catch { /* 找不到就用现场合成 */ }
+        }
+      }      return await sendVoiceByTtsForV2(key, spoken, { label, verify, readback, audio, vc, mode: voiceMode, song, clip });
     }
     const resolved = resolveVoicePathForV2(voiceRef);
     // 音量参数校验前置（AI 传错时给出可读错误，而不是让 ffmpeg 报奇怪的错）
@@ -2017,65 +1978,9 @@ async function main() {
    * 所以后续仍然走 resolveVoicePathForV2 的安全边界（AI 只能发库内文件）。
    * 没有配置 socialV2.voice.ttsUrl 时直接报错，不会静默退回语音库。
    */
-    // ── TTS 熔断 ─────────────────────────────────────────────────────────────
-  // 语音合成跑在操作者本机（走反向 SSH 隧道）。本机关机后隧道断开，每次语音
-  // 请求都会连接失败；不熔断的话，模型会按「被要求语音就必须发」的规则反复
-  // 重试，既拖慢回复又刷日志。连续失败后进入冷却期，期间直接返回明确错误。
-  const TTS_COOLDOWN_MS = 10 * 60 * 1000;
-  let ttsCircuit = { until: 0, fails: 0, loggedAt: 0 };
-
-  function ttsCircuitOpen() {
-    return Date.now() < ttsCircuit.until;
-  }
-
-  function ttsCircuitRemainMin() {
-    return Math.max(1, Math.ceil((ttsCircuit.until - Date.now()) / 60000));
-  }
-
-  function ttsCircuitFail(reason) {
-    ttsCircuit.fails += 1;
-    ttsCircuit.until = Date.now() + TTS_COOLDOWN_MS;
-    if (Date.now() - ttsCircuit.loggedAt > TTS_COOLDOWN_MS) {
-      ttsCircuit.loggedAt = Date.now();
-      log(`[voice] 语音合成不可用，暂停 ${TTS_COOLDOWN_MS / 60000} 分钟（${String(reason).slice(0, 100)}）`);
-    }
-  }
-
-  function ttsCircuitReset() {
-    if (ttsCircuit.fails) log('[voice] 语音合成已恢复');
-    ttsCircuit = { until: 0, fails: 0, loggedAt: 0 };
-  }
-
-  // 冷却期内每 2 分钟做一次极轻的连通性探测：本机重新开机后不必干等满 10 分钟。
-  let ttsProbeAt = 0;
-  async function ttsServiceBack(vc) {
-    if (Date.now() - ttsProbeAt < 2 * 60 * 1000) return false;
-    ttsProbeAt = Date.now();
-    try {
-      const healthUrl = String(vc.ttsUrl || '').replace(/\/tts\/?$/, '/health');
-      const r = await fetch(healthUrl, { signal: AbortSignal.timeout(3000) });
-      return r.ok;
-    } catch {
-      return false;
-    }
-  }
-
-  async function sendVoiceByTtsForV2(key, text, { label = '', verify = null, readback = false, audio = null, vc, mode = 'tts', song = '' } = {}) {
+  async function sendVoiceByTtsForV2(key, text, { label = '', verify = null, readback = false, audio = null, vc, mode = 'tts', song = '', clip = false } = {}) {
     const say = String(text ?? '').trim();
-    if (ttsCircuitOpen()) {
-      // 冷却期内先探测一次（最多每 2 分钟）：本机重新上线就立刻放行
-      if (await ttsServiceBack(vc)) {
-        ttsCircuitReset();
-        log('[voice] 探测到语音服务已恢复，解除熔断');
-      } else {
-        // 必须明确要求「改用文字」，否则模型会照着人格规则继续重试语音
-        throw new Error(
-          `语音合成服务当前离线（操作者的电脑不在线），约 ${ttsCircuitRemainMin()} 分钟后才会再次尝试。` +
-          `现在请直接用文字回复，不要再用 ${mode}: 发语音，也不要向对方解释技术原因。`
-        );
-      }
-    }
-    if (!say) throw new Error(`${mode}: 后面要跟要说的话`);
+    if (!say && !clip) throw new Error(`${mode}: 后面要跟要说的话`);
     if (!vc.ttsUrl) throw new Error('TTS 未配置（socialV2.voice.ttsUrl 为空）；只能用语音库里的现成文件');
     if (say.length > 300) throw new Error(`tts: 文本太长（${say.length} 字，最多 300）`);
 
@@ -2086,15 +1991,11 @@ async function main() {
       res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(song ? { text: say, song } : { text: say }),
+        body: JSON.stringify(song ? { text: say, song, clip } : { text: say }),
         signal: AbortSignal.timeout(180000)
       });
     } catch (error) {
-      ttsCircuitFail(error?.message ?? error);
-      throw new Error(
-        `语音合成服务离线（操作者的电脑不在线），已暂停尝试 ${TTS_COOLDOWN_MS / 60000} 分钟。` +
-        `请改用文字回复，不要再调用 ${mode}:。`
-      );
+      throw new Error(`TTS 服务连不上（${endpoint}）：${error?.message ?? error}`);
     }
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
@@ -2102,7 +2003,6 @@ async function main() {
     }
     const buf = Buffer.from(await res.arrayBuffer());
     if (!buf.length) throw new Error('TTS 返回了空音频');
-    ttsCircuitReset();
 
     const outDir = path.join(vc.dir, 'tts');
     fs.mkdirSync(outDir, { recursive: true });
@@ -2122,6 +2022,57 @@ async function main() {
     } catch {}
 
     return await sendVoiceForV2(key, `tts/${name}`, { label, verify, readback, audio });
+  }
+
+  // 表情缩略图：state/sticker-thumbs/<safeId>.png|gif（200px，QQ 里显示更小）
+  function stickerThumbPath(stickerId) {
+    const safe = String(stickerId ?? '').replace(/[^A-Za-z0-9_-]/g, '_');
+    if (!safe) return '';
+    for (const ext of ['.png', '.gif']) {
+      const p = path.join(STATE_DIR, 'sticker-thumbs', safe + ext);
+      if (fs.existsSync(p)) return p;
+    }
+    return '';
+  }
+
+  // 发送本机图片（base64 直传），用于抛硬币这类固定素材。
+  async function sendLocalImageV2(key, filePath, options = {}) {
+    const assertSendAllowed = captureSendGuard(key);
+    if (!fs.existsSync(filePath)) throw new Error('素材不存在：' + filePath);
+    const buf = fs.readFileSync(filePath);
+    if (!buf.length) throw new Error('素材为空：' + filePath);
+    const mime = filePath.toLowerCase().endsWith('.gif') ? 'image/gif' : 'image/png';
+    const [kind, id] = key.split(':');
+    const segments = [];
+    if (options.atUserId) segments.push({ type: 'at', data: { qq: String(options.atUserId) } });
+    segments.push({ type: 'image', data: { file: 'base64://' + buf.toString('base64'), sub_type: 1, summary: '[动画表情]' } });
+    const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+    const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+    let sendResolve; let sendReject;
+    const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
+    sendChain = sendChain.then(async () => {
+      try {
+        await sleep(randInt(400, 1200));
+        assertSendAllowed();
+        const res = await fetch(`${httpUrl}/${action}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(cfg.snowluma?.accessToken ? { authorization: `Bearer ${cfg.snowluma.accessToken}` } : {})
+          },
+          body: JSON.stringify(params),
+          signal: AbortSignal.timeout(15000)
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || body.status !== 'ok' || body.retcode !== 0) {
+          throw new Error(`OneBot ${action} 失败: ${body.wording || body.retcode || res.status}`);
+        }
+        sendResolve(body.data);
+      } catch (error) { sendReject(error); }
+    });
+    const data = await sendResult;
+    return { mime, messageId: data?.message_id ?? null };
   }
 
   // 发送一个收藏表情（按 emoji_id/url/md5 解析，发图片段）。
@@ -2150,13 +2101,20 @@ async function main() {
       segments.push({ type: 'at', data: { qq: at } });
     }
     // 在桥接内完成带 DNS 固定、逐跳校验和大小限制的下载；不能把 URL 交给网关重新抓取。
-    let image;
-    try {
-      image = await safeFetchBuffer(url, MAX_MEDIA_BYTES);
-    } catch (error) {
-      throw new Error(`表情 ${entry.id} 的图片下载失败（QQ CDN 网络异常或地址已失效）：${error?.message ?? error}`);
+    // 优先用本地 200px 缩略图：QQ 里显示更小，也免掉一次 CDN 下载
+    let image = null;
+    const thumb = stickerThumbPath(entry.id);
+    if (thumb) {
+      try { image = { buffer: fs.readFileSync(thumb), mimeType: thumb.toLowerCase().endsWith(".gif") ? "image/gif" : "image/png" }; } catch { image = null; }
     }
-    segments.push({ type: 'image', data: { file: 'base64://' + image.buffer.toString('base64') } });
+    if (!image) {
+      try {
+        image = await safeFetchBuffer(url, MAX_MEDIA_BYTES);
+      } catch (error) {
+        throw new Error(`表情 ${entry.id} 的图片下载失败（QQ CDN 网络异常或地址已失效）：${error?.message ?? error}`);
+      }
+    }
+    segments.push({ type: 'image', data: { file: 'base64://' + image.buffer.toString('base64'), sub_type: 1, summary: '[动画表情]' } });
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
     const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
     const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
@@ -2486,6 +2444,7 @@ async function main() {
 
   async function runSlangExtraction(key) {
     if (cfg.slang?.enabled === false) return;
+    markSlangRun();
     if (!dshReady) return;
     const messages = slangWindows.get(key) ?? [];
     const min = Math.max(1, Number(cfg.slang?.extractMinMessages ?? 10));
@@ -2600,9 +2559,21 @@ async function main() {
     }
   }
 
+
+  // 黑话学习全局节流：默认 72 小时只跑一次（写 state/slang-last-run.json）
+  const SLANG_LAST_RUN_FILE = path.join(STATE_DIR, 'slang-last-run.json');
+  function slangLastRunAt() {
+    try { return Number(JSON.parse(fs.readFileSync(SLANG_LAST_RUN_FILE, 'utf8')).at) || 0; } catch { return 0; }
+  }
+  function markSlangRun() {
+    try { fs.writeFileSync(SLANG_LAST_RUN_FILE, JSON.stringify({ at: Date.now() }), 'utf8'); } catch {}
+  }
+
   function maybeQueueSlangExtraction(key) {
     if (cfg.slang?.enabled === false) return;
     if (!dshReady) return;
+    const minInterval = Number(cfg.slang?.minIntervalMs ?? 72 * 3600 * 1000);
+    if (minInterval > 0 && Date.now() - slangLastRunAt() < minInterval) return;
     const cooldown = Number(cfg.slang?.extractCooldownMs ?? 300000);
     const last = slangExtractionCooldowns.get(key) ?? 0;
     if (Date.now() - last < cooldown) return;
@@ -2741,7 +2712,7 @@ async function main() {
    * 单次等待的租约上限：正常等待最长 = timeout 预算 + 静默窗口 + 5s 余量，
    * 这里给足余量；超过就认为上一次是异常退出留下的残留，允许新的等待接管。
    */
-  const ACTIVE_WAIT_LEASE_MS = 7 * 60 * 1000;
+  const ACTIVE_WAIT_LEASE_MS = 15 * 60 * 1000;
   /**
    * 回合判忙租约：只要 `turn/start` 的结束信号（turn/end）丢了，会话就会**永久**判忙，
    * 之后所有唤醒只进 pendingWakeReasons、QQ 上表现为「它不理我了」，只能重启（issue #11/#23/#26/#19）。
@@ -2765,6 +2736,7 @@ async function main() {
   // 权威总量取 DSH 的 tokenUsage 投影（整条会话日志累计，含桥接启动前的历史），
   // 逐轮明细由 assistant/message 的 usage 折叠而来；花费在读取时按价目表折算。
   const priceTable = resolvePriceTable(cfg.pricing);
+  const memoryChain = createMemoryChain({ root: ROOT, log });
   const tokenLedger = createTokenLedger({
     file: TOKEN_USAGE_FILE,
     log: (...args) => log(...args),
@@ -2779,18 +2751,6 @@ async function main() {
   /** sessionId -> 最近一次已知的实际模型。切换模型会让单价差好几倍，所以按会话记。 */
   const sessionModels = new Map();
   const nominalModel = () => cfg.dsh?.model || 'deepseek-flash';
-
-  /**
-   * sessionId -> 最近一次请求的输入总 token（cacheMiss+cacheHit+cacheWrite）≈ 会话历史规模。
-   * token 阈值退役用它当读数。只看 cacheMiss 会在前缀缓存生效时严重低估（实测同会话 miss 2k / 全量 121k）。
-   */
-  const sessionPromptTokens = new Map();
-  // 重启后用账本里每个会话的最近一条采样播种：否则阈值退役要等每个会话先来一条消息才有读数。
-  for (const s of tokenLedger.recent(500)) {
-    if (!s.sessionId || sessionPromptTokens.has(s.sessionId)) continue; // recent 按时间倒序，首见即最近
-    const input = (s.cacheMiss ?? 0) + (s.cacheHit ?? 0) + (s.cacheWrite ?? 0);
-    if (input > 0) sessionPromptTokens.set(s.sessionId, input);
-  }
 
   function rememberModel(sessionId, selection) {
     const model = selection?.model;
@@ -2810,10 +2770,30 @@ async function main() {
         model: event?.data?.usage?.model ?? known?.model,
         provider: event?.data?.provider ?? known?.provider
       });
-      // 同步刷新「会话历史规模」读数（供 token 阈值退役用）；无 usage 的事件读数为 0，跳过。
-      const usageBuckets = normalizeUsage(usageOfEvent(event));
-      const inputTokens = usageBuckets.cacheMiss + usageBuckets.cacheHit + usageBuckets.cacheWrite;
-      if (inputTokens > 0) sessionPromptTokens.set(sessionId, inputTokens);
+      try {
+        const raw = usageOfEvent(event);
+        if (raw) {
+          const b = normalizeUsage(raw);
+          const input = (b.cacheMiss || 0) + (b.cacheHit || 0) + (b.cacheWrite || 0);
+          if (input > 0) memoryChain.noteInput(sessionId, input);
+          // A. 唤醒归因：按唤醒原因记录每次调用的用量
+          try {
+            const key = reverse.get(sessionId);
+            const st = key ? getSocialV2State(key) : null;
+            fs.appendFileSync(path.join(STATE_DIR, 'wake-cost.jsonl'), JSON.stringify({
+              t: Date.now(),
+              key: key || null,
+              sid: sessionId,
+              reason: st?.lastWakeReason || 'unknown',
+              input,
+              miss: b.cacheMiss || 0,
+              hit: b.cacheHit || 0,
+              out: b.output || 0,
+              model: event?.data?.usage?.model || null
+            }) + '\n');
+          } catch {}
+        }
+      } catch {}
     } catch (error) {
       log('token 账本：摄入事件失败', error?.message ?? error);
     }
@@ -2927,7 +2907,7 @@ async function main() {
   const queued = new Map(); // key -> { promptText }[]
   const queuedHintAt = new Map(); // key -> timestamp（冷却提示）
   const QUEUE_MAX = 50;
-  const QUEUE_HINT_COOLDOWN_MS = 30_000;
+  const QUEUE_HINT_COOLDOWN_MS = 10 * 60 * 1000; // 掉线时每 10 分钟最多提示一次，避免刷屏
   const queueRetries = new Map(); // key -> 连续补投失败次数（用于退避/暂停恢复）
 
   // reset 竞态导致 ensureSession 抛「会话创建期间已重置」时，把消息放回队列稍后重试。
@@ -3113,6 +3093,7 @@ async function main() {
   function retireSession(key) {
     const sessionId = state.sessions[key];
     delete state.sessions[key];
+    try { if (sessionId) memoryChain.forgetSession(sessionId); } catch {}
     delete state.sessionPolicies[key];
     // 按 key 记账的内存态在**有映射和无映射时都要清**：一条被移出白名单、
     // 但从未成功建过会话的 key 同样会留下限流时间戳与失败标记。
@@ -3122,7 +3103,6 @@ async function main() {
     collectors.delete(sessionId);
     sessionModels.delete(sessionId);
     modelAppliedSessions.delete(sessionId);
-    sessionPromptTokens.delete(sessionId);
     sendToolSucceededSessions.delete(sessionId);
     pendingSendToolCalls.delete(sessionId);
     v2TurnStartAt.delete(sessionId);
@@ -3264,8 +3244,9 @@ async function main() {
             scheduleProactiveCheckV2(key);
           }
           log('桥接模式已确定为 reserved2，恢复有限睡眠定时器');
+          startContextSlimV2();
+  startMemoryChainJobs();
         }
-        startContextSlimV2();
         try { await flushQueue(); } catch (error) { log('补投队列异常:', error?.message ?? error); }
         // DSH 恢复后，把离线期间攒下的黑话学习窗口补触发
         for (const key of [...slangWindows.keys()]) maybeQueueSlangExtraction(key);
@@ -3405,8 +3386,38 @@ async function main() {
   }
 
   /** 边沿触发地告警/恢复，避免每轮探测都刷一行日志。 */
+  // ── 自动重启：WS 连着但事件流静止超过阈值 ──────────────────────────────
+  // 07:15 / 22:00 两次实测：进程活着、端口在听，但事件流死了，被动等不到恢复。
+  const SNOWLUMA_AUTO_RESTART_MS = Math.max(SNOWLUMA_SILENCE_WARN_MS, Number(cfg.snowluma?.autoRestartAfterMs) || 10 * 60_000);
+  const SNOWLUMA_AUTO_RESTART_MAX = Math.max(1, Number(cfg.snowluma?.autoRestartMaxPerHour) || 3);
+  const AUTO_RESTART_FILE = path.join(STATE_DIR, "auto-restart.json");
+  let snowlumaRestartArmed = false;
+  function loadAutoRestartHistory() {
+    try { const a = JSON.parse(fs.readFileSync(AUTO_RESTART_FILE, "utf8")); return Array.isArray(a) ? a.filter((x) => Number.isFinite(x)) : []; } catch { return []; }
+  }
+  function maybeAutoRestartBridge(snap) {
+    if (snowlumaRestartArmed) return;
+    if (!snap || !snap.silent) return;
+    if (snap.good === false) return;
+    if (!Number.isFinite(snap.lastPacketAgoMs)) return;
+    if (snap.lastPacketAgoMs < SNOWLUMA_AUTO_RESTART_MS) return;
+    const now = Date.now();
+    const hist = loadAutoRestartHistory().filter((x) => now - x < 60 * 60_000);
+    if (hist.length >= SNOWLUMA_AUTO_RESTART_MAX) {
+      snowlumaRestartArmed = true;
+      log(`⚠️ 事件流已静止 ${Math.round(snap.lastPacketAgoMs / 60000)} 分钟，但一小时内已自动重启 ${hist.length} 次，停止自动重启，请人工检查 SnowLuma`);
+      return;
+    }
+    hist.push(now);
+    try { fs.writeFileSync(AUTO_RESTART_FILE, JSON.stringify(hist.slice(-20)), "utf8"); } catch {}
+    snowlumaRestartArmed = true;
+    log(`🔄 事件流已静止 ${Math.round(snap.lastPacketAgoMs / 60000)} 分钟（阈值 ${Math.round(SNOWLUMA_AUTO_RESTART_MS / 60000)} 分钟），2 秒后自动重启桥接（本小时第 ${hist.length} 次）`);
+    setTimeout(() => { log("🔄 自动重启：进程退出，等待 watchdog 拉起"); try { process.exit(1); } catch {} }, 2000);
+  }
+
   function reportSnowlumaHealth() {
     const snap = snowlumaHealthSnapshot();
+    try { maybeAutoRestartBridge(snap); } catch {}
     if (snap.degraded && !snowlumaHealth.degraded) {
       snowlumaHealth.degraded = true;
       snowlumaHealth.reason = snap.hint ?? '';
@@ -3729,8 +3740,6 @@ async function main() {
             || url.pathname.startsWith('/api/socialV2/')
             || url.pathname.startsWith('/api/send/')
             || url.pathname.startsWith('/api/images/')
-            // 视频抽帧 / 语音转写：MCP 的 qq_video_frames、qq_transcribe_voice 走这里。
-            // 漏掉这一行时，带 agent token 的请求会在路由前就被 403，模型永远“看不了视频”。
             || url.pathname.startsWith('/api/media/')
             || url.pathname === '/api/authorize/read';
           if (!agentAllowed) {
@@ -4662,7 +4671,7 @@ async function main() {
               [merged[minK], merged[maxK]] = [merged[maxK], merged[minK]];
             }
           }
-          if (Array.isArray(body.mustReplyKeywords)) merged.mustReplyKeywords = stripLegacyWakeKeywords(body.mustReplyKeywords);
+          if (Array.isArray(body.mustReplyKeywords)) merged.mustReplyKeywords = body.mustReplyKeywords.map(String);
           file.social = merged;
           atomicWriteJson(configFile, file);
           cfg.social = { ...cfg.social, ...merged };
@@ -4803,10 +4812,7 @@ async function main() {
             if (merged.wake.recommendedDefaultInfinite !== undefined) merged.wake.recommendedDefaultInfinite = merged.wake.recommendedDefaultInfinite === true;
             if (merged.wake.recommendedPoke !== undefined) merged.wake.recommendedPoke = merged.wake.recommendedPoke === true;
             if (merged.wake.recommendedKeywords !== undefined) {
-              const rawKeywords = Array.isArray(merged.wake.recommendedKeywords)
-                ? merged.wake.recommendedKeywords
-                : String(merged.wake.recommendedKeywords).split(/[,，\s]+/);
-              merged.wake.recommendedKeywords = stripLegacyWakeKeywords(rawKeywords.map(String).filter(Boolean));
+              merged.wake.recommendedKeywords = (Array.isArray(merged.wake.recommendedKeywords) ? merged.wake.recommendedKeywords : String(merged.wake.recommendedKeywords).split(/[,，\s]+/)).map(String).filter(Boolean);
             }
             if (merged.wake.defaultMode !== 'active') merged.wake.defaultMode = 'diving';
             if (merged.wake.recommendedHint !== undefined) merged.wake.recommendedHint = String(merged.wake.recommendedHint ?? '');
@@ -4957,7 +4963,6 @@ async function main() {
               stopRetiredSessionWork(sid, key);
               sessionModels.delete(sid);
               modelAppliedSessions.delete(sid);
-              sessionPromptTokens.delete(sid);
               reverse.delete(sid);
               collectors.delete(sid);
               v2TurnStartAt.delete(sid);
@@ -5042,6 +5047,7 @@ async function main() {
             listStickers: 'qq_list_stickers',
             getStickerImage: 'qq_get_sticker_image',
             sendSticker: 'qq_send_sticker',
+            sendImage: 'qq_draw',
             setStickerRemark: 'qq_set_sticker_remark',
             stickerNote: 'qq_sticker_note',
             collectSticker: 'qq_collect_sticker',
@@ -5116,8 +5122,8 @@ async function main() {
             return;
           }
           const st = getSocialV2State(key);
-          // 默认保留旧的「尾部读取」行为；带游标分页则能把一次响应装不下的积压
-          // 完整读完，即使这些消息已经不在 recent 窗口里。
+          // Preserve the old tail read by default; cursor paging lets a backlog
+          // larger than one response be read completely, even outside recent.
           const messages = afterSeq === null ? st.unread.slice(-limit)
             : st.unread.filter((m) => Number.isSafeInteger(m.seq) && m.seq > afterSeq).slice(0, limit);
           const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
@@ -5191,7 +5197,7 @@ async function main() {
           if (req.headers['x-agent-token'] && !v2ToolEnabled('setWakeConfig')) { sendJson({ ok: false, error: '工具未启用：qq_set_wake_config' }, 403); return; }
           const st = getSocialV2State(key);
           const throughSeq = requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
-          // 保持线上行为：markRead 关闭时只更新唤醒配置。
+          // Preserve the deployed behavior: with markRead disabled, update wake configuration only.
           const acknowledgeOnClose = throughSeq !== null && v2ToolEnabled('markRead');
           const input = body.config && typeof body.config === 'object' && !Array.isArray(body.config) ? body.config : {};
           const current = st.wakeConfig;
@@ -5201,11 +5207,11 @@ async function main() {
             return fallback;
           };
           const rawKeywords = inputTriggers.keywords;
-          const nextKeywords = stripLegacyWakeKeywords(rawKeywords !== undefined
+          const nextKeywords = rawKeywords !== undefined
             ? (Array.isArray(rawKeywords)
                 ? rawKeywords.map((k) => String(k ?? '').trim()).filter(Boolean).slice(0, 50).map((k) => k.slice(0, 100))
                 : [])
-            : (Array.isArray(current.triggers.keywords) ? current.triggers.keywords.slice(0, 50).map((k) => String(k).slice(0, 100)) : []));
+            : (Array.isArray(current.triggers.keywords) ? current.triggers.keywords.slice(0, 50).map((k) => String(k).slice(0, 100)) : []);
           const next = {
             ...current,
             mode: input.mode === 'active' ? 'active' : input.mode === 'diving' ? 'diving' : current.mode,
@@ -5674,15 +5680,6 @@ async function main() {
             quotedInfo = resolved.info;
             actualReplyToMessageId = resolved.messageId;
           }
-          // 2026-11-01：同一条引用 + 同样内容在 120 秒内重复发送 → 拦掉
-          //   症状：连续引用同一段消息回复相同内容（模型重复调用 / 工具重试）
-          const sendSig = String(actualReplyToMessageId ?? '') + '\u0001' + messages.join('\u0002');
-          st.recentSendSigs = (st.recentSendSigs || []).filter((x) => now - Number(x.at || 0) < 120000);
-          if (st.recentSendSigs.some((x) => x.sig === sendSig)) {
-            sendJson({ ok: false, error: '这条内容刚刚已经引用同一条消息发过了，不要重复；换一句，或换一条引用' }, 409);
-            return;
-          }
-          st.recentSendSigs.push({ sig: sendSig, at: now });
           try {
             const sentMessages = await sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId);
             recordSentMessagesV2(key, sentMessages);
@@ -6077,6 +6074,8 @@ async function main() {
               sendJson({ ok: true, dryRun: true, key, file: resolved.path, detail: describeAudio(probe) });
               return;
             }
+            // 点歌请求：先记住当前要回答的 seq（合成可能几十秒，期间新消息不能被误标已答）
+            const voiceAckSeq = Number(((getSocialV2State(key).recentMessages || []).filter((m) => m && !m.isSelf && !m.biliBrief).slice(-1)[0] || {}).seq) || 0;
             const sent = await sendVoiceForV2(key, body.voice ?? body.file, {
               label: body.label ? String(body.label).slice(0, 100) : '',
               verify: body.verify,
@@ -6086,6 +6085,15 @@ async function main() {
                 ? { volume: body.volume, normalize: body.normalize === true, loudness: body.loudness }
                 : null
             });
+            // 唱完这首歌就把对应的未读标读，避免下一次 agent 醒来把同一首点歌再唱一遍
+            if ((/^sing[:：]/i.test(rawVoice) || /^羽毛笔-翻唱-/.test(path.basename(sent.file))) && voiceAckSeq > 0) {
+              const st = getSocialV2State(key);
+              const marked = acknowledgeMessagesV2(st, voiceAckSeq);
+              if (marked > 0) {
+                log(`[voice] ${key} 点歌已答至 seq${voiceAckSeq}，未读摘除 ${marked} 条`);
+                saveSocialV2State();
+              }
+            }
             sendJson({
               ok: true,
               key,
@@ -6211,6 +6219,51 @@ async function main() {
           }
           return;
         }
+        if (req.method === 'POST' && url.pathname === '/api/socialV2/remind') {
+          const body = await readBody();
+          const key = String(body.key ?? '').trim();
+          const text = String(body.text ?? '').trim();
+          const atRaw = String(body.at ?? '').trim();
+          if (!key || !text) { sendJson({ ok: false, error: 'key 和 text 不能为空' }, 400); return; }
+          if (text.length > 300) { sendJson({ ok: false, error: '提醒内容太长（最多 300 字）' }, 400); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2ToolEnabled('remind')) { sendJson({ ok: false, error: '工具未启用：qq_remind' }, 403); return; }
+          const keyMatch = /^(group|private):(\d+)$/.exec(key);
+          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
+          // at 支持 HH:MM（本地时区，已过则顺延到明天）或 ISO 8601 / 时间戳
+          let at = NaN;
+          const hm = /^(\d{1,2}):(\d{2})$/.exec(atRaw);
+          if (hm) {
+            const hh = Number(hm[1]);
+            const mm = Number(hm[2]);
+            if (hh > 23 || mm > 59) { sendJson({ ok: false, error: '时间格式应为 HH:MM' }, 400); return; }
+            const d = new Date();
+            d.setHours(hh, mm, 0, 0);
+            if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+            at = d.getTime();
+          } else if (/^\d{10,13}$/.test(atRaw)) {
+            at = atRaw.length === 10 ? Number(atRaw) * 1000 : Number(atRaw);
+          } else {
+            at = Date.parse(atRaw);
+          }
+          if (!Number.isFinite(at)) { sendJson({ ok: false, error: 'at 解析失败：用 HH:MM 或 ISO 时间' }, 400); return; }
+          if (at <= Date.now() + 5000) { sendJson({ ok: false, error: '提醒时间必须晚于现在' }, 400); return; }
+          if (at - Date.now() > 30 * 24 * 3600 * 1000) { sendJson({ ok: false, error: '最多提前 30 天' }, 400); return; }
+          const item = addReminder({ key, at, text });
+          const when = new Date(item.at);
+          const pad = (n) => String(n).padStart(2, '0');
+          const label = `${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${pad(when.getHours())}:${pad(when.getMinutes())}`;
+          log(`[remind] 新提醒 ${key} @ ${label}：${text.slice(0, 40)}`);
+          appendActivity(`${key} [remind] 设定提醒 ${label}：${text.slice(0, 60)}`);
+          sendJson({ ok: true, key, id: item.id, at: item.at, atText: label, text: item.text });
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/socialV2/reminders') {
+          sendJson({ ok: true, items: [...reminders.values()].sort((a, b) => a.at - b.at) });
+          return;
+        }
+
         // SVG 画图 / 做视频（触发词「画张图」「做个视频」）。
         // 渲染在桥接进程（服务器）里完成；模型只给 SVG 源码，不能指定本地文件。
         if (req.method === 'POST' && url.pathname === '/api/socialV2/svg') {
@@ -6381,9 +6434,6 @@ async function main() {
               dir: agentCall ? undefined : voice.dir,
               count: items.length,
               voices: items,
-              // 歌单 = 语音库里认得出的成曲。和提示词里的【能唱的歌】同一个函数，
-              // 所以这里看见的就是 AI 下一轮会看到的（方便确认新歌是否已经同步上）。
-              songs: listCoverSongs(),
               limits: { maxSeconds: voice.maxSeconds, maxBytes: voice.maxBytes, maxPerMinute: voice.maxPerMinute, maxPerHour: voice.maxPerHour },
               // ⚠️ 提示语里也不能出现绝对路径：AI 通道下同样要脱敏（dir 字段已经抑制了，
               // 但这里的模板字符串曾无条件插值 voice.dir —— 等于从旁边的字段又漏出去一次）。
@@ -6549,8 +6599,8 @@ async function main() {
             st.pendingWakeTimer = null;
           }
           cancelReplyCheckV2(key); // AI 正在主动等待，取消回复检查定时器避免重复唤醒
-          // 回复等待还必须覆盖模型在快照之后、这次 HTTP 请求之前读/想期间
-          // 收到的消息。
+          // A reply wait must also include messages received while the model
+          // was reading/thinking after its snapshot, before this HTTP request.
           const requestSeq = st.lastUnreadSeq || 0;
           const baseline = replyWait && (v2ToolEnabled('getUnread') || v2ToolEnabled('getRecent')) ? readThroughSeqV2(st) : requestSeq;
           const start = Date.now();
@@ -6565,8 +6615,8 @@ async function main() {
             };
             lastNewAt = incomingAt();
             let observedSeq = st.lastUnreadSeq || 0;
-            // 批量延迟与模型阅读时间已经计入静默时长。
-            // 新消息会重置静默计时，但 timeoutMs 仍是硬预算。
+            // Batch delay and model reading time already count towards quiet.
+            // New arrivals restart quiet, but timeoutMs remains a hard budget.
             while (!aborted && Date.now() - start < timeoutMs) {
               if ((st.lastUnreadSeq || 0) !== observedSeq) {
                 observedSeq = st.lastUnreadSeq || 0;
@@ -6576,8 +6626,8 @@ async function main() {
               if (remaining <= 0) break;
               await sleep(Math.max(1, Math.min(100, remaining, timeoutMs - (Date.now() - start))));
             }
-            // 消息可能在最后一次 sleep 期间、恰好在超时点到达。
-            // 它的时间戳仍必须让上一段静默窗口失效。
+            // A message may arrive during the final sleep, exactly at timeout.
+            // Its timestamp must still invalidate the previous quiet window.
             lastNewAt = incomingAt();
             arrived = (st.lastUnreadSeq || 0) > baseline;
           } else while (Date.now() - start < timeoutMs && !aborted) {
@@ -6642,10 +6692,10 @@ async function main() {
             st.preSleepWaitAccumMs = 0;
           }
           if (!replyWait) saveSocialV2State();
-          // 每个缓冲区各自由对应的工具开关控制：未读缓冲区看 getUnread，
-          // recent 缓冲区看 getRecent。被关闭的开关不能通过 newMessages 或
-          // 水位泄漏，所以缓冲区要在判断「是否有新消息」之前就丢掉 —— 而不是
-          // 事后再过滤。
+          // Each buffer is governed by its own tool switch: the unread buffer by
+          // getUnread, the recent buffer by getRecent. A disabled switch must not leak
+          // through either newMessages or the watermark, so the buffer is dropped
+          // before arrival is judged -- not filtered afterwards.
           const history = replyWait
             ? [...(v2ToolEnabled('getUnread') ? st.unread : []),
               ...(v2ToolEnabled('getRecent') ? st.recentMessages : [])]
@@ -6672,8 +6722,8 @@ async function main() {
           const waitCap = Math.min(50, Math.max(12, Number(cfg.socialV2?.context?.unreadLimit) || 30));
           const pending = fullPending.length > waitCap ? fullPending.slice(0, waitCap) : fullPending;
           const pendingTruncated = fullPending.length > pending.length;
-          // `arrived` 会按这次请求实际能交出的内容重新计算，这样被抑制的缓冲区
-          // 就无法报告一个它无权展示的到达。
+          // `arrived` is recomputed against what this request may actually hand over,
+          // so a suppressed buffer cannot report an arrival it is not allowed to show.
           const newMessages = replyWait ? pending : (arrived ? pending : []);
           const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, newMessages) : readThroughSeqV2(st);
           const lastNew = newMessages.length ? newMessages[newMessages.length - 1]
@@ -6696,8 +6746,8 @@ async function main() {
             preSleepWaitObserved: !replyWait && !!st.preSleepWaitObservedAt,
             // 补发被上限截断时告诉模型「还有更老的没给」，它才知道要用 unread(afterSeq=readThroughSeq) 续读。
             ...(pendingTruncated ? { partial: true } : {}),
-            // 回复检查没有睡眠倒计时；在这里展示它，会暗示模型应该在首次回复前
-            // 完成睡眠观察。
+            // A reply check has no sleep countdown; showing one here suggests
+            // the model should complete sleep observation before its first reply.
             ...(!replyWait ? { preSleepWaitMs, preSleepWaitRemainingMs: preSleepRemainingMs } : {}),
             // ── 直接说「现在能不能收尾、该怎么收」 ────────────────────────────
             //
@@ -7103,12 +7153,17 @@ async function main() {
           const content = String(body.content ?? '').trim();
           const extra = body.extra && typeof body.extra === 'object' ? body.extra : {};
           if (!key || !category || !content) { sendJson({ ok: false, error: 'key/category/content 不能为空' }, 400); return; }
-          if (!['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return; }
+          if (!['activeTopic', 'pendingThought', 'memberImpression', 'selfNote'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression / selfNote' }, 400); return; }
           if (category === 'memberImpression' && !String(extra.target || '').trim()) { sendJson({ ok: false, error: 'memberImpression 需要 extra.target 指定群友名字' }, 400); return; }
           if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('memory')) { sendJson({ ok: false, error: '工具未启用：qq_memory_append' }, 403); return; }
           const st = getSocialV2State(key);
+          if (category === 'selfNote') {
+            try { memoryChain.appendSelfNote(key, content); } catch (error) { sendJson({ ok: false, error: '写 selfNote 失败：' + (error?.message ?? error) }, 500); return; }
+            sendJson({ ok: true, key, category, content, selfNotes: memoryChain.selfNotes(key).length });
+            return;
+          }
           appendMemoryV2(st, category, content, extra);
           sendJson({ ok: true, key, category, content, memory: formatMemoryV2(st) });
           return;
@@ -7130,7 +7185,7 @@ async function main() {
             target: newExtra.target !== undefined ? redactExtra(newExtra.target) : undefined
           };
           if (!key || !category) { sendJson({ ok: false, error: 'key/category 不能为空' }, 400); return; }
-          if (!['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return; }
+          if (!['activeTopic', 'pendingThought', 'memberImpression', 'selfNote'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression / selfNote' }, 400); return; }
           if (category === 'memberImpression' && !target) { sendJson({ ok: false, error: 'memberImpression 需要 target 指定原群友名字' }, 400); return; }
           if (category !== 'memberImpression' && !oldContent) { sendJson({ ok: false, error: '该类别需要 oldContent 指定要编辑的记忆内容' }, 400); return; }
           if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
@@ -7180,6 +7235,66 @@ async function main() {
           sendJson({ ok: true, key, category, memory: formatMemoryV2(st) });
           return;
         }
+        if (req.method === 'GET' && url.pathname === '/api/socialV2/recall') {
+          const key = String(url.searchParams.get('key') || '').trim();
+          const query = String(url.searchParams.get('q') || url.searchParams.get('query') || '').trim();
+          const limit = Math.max(1, Math.min(20, Number(url.searchParams.get('limit')) || 6));
+          if (!query) { sendJson({ ok: false, error: 'q 不能为空' }, 400); return; }
+          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2ToolEnabled('recall')) { sendJson({ ok: false, error: '工具未启用：qq_recall' }, 403); return; }
+          const items = memoryChain.recall({ key, query, limit });
+          sendJson({ ok: true, key, query, count: items.length, items });
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/socialV2/memory-stats') {
+          const cfgToken = String(req.headers['x-console-token'] || '');
+          if (cfgToken !== String(cfg.consoleToken || '')) { sendJson({ ok: false, error: '需要控制台令牌' }, 401); return; }
+          const inputs = {};
+          for (const [key, sid] of Object.entries(state.sessions || {})) {
+            if (sid) inputs[key] = memoryChain.inputOf(sid);
+          }
+          sendJson({
+            ok: true,
+            archivedMessages: memoryChain.count(),
+            sessions: Object.keys(state.sessions || {}).length,
+            inputs,
+            summaries: Object.fromEntries(Object.keys(state.sessions || {}).map((k) => [k, memoryChain.latestSummary(k)?.text || ''])),
+            selfNotes: Object.fromEntries(Object.keys(state.sessions || {}).map((k) => [k, memoryChain.selfNotes(k).length]))
+          });
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/socialV2/memory-summarize') {
+          const cfgToken = String(req.headers['x-console-token'] || '');
+          if (cfgToken !== String(cfg.consoleToken || '')) { sendJson({ ok: false, error: '需要控制台令牌' }, 401); return; }
+          const body = await readBody();
+          const key = String(body.key ?? '').trim();
+          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+          try {
+            const summary = await summarizeConversation(key);
+            sendJson({ ok: true, key, summary });
+          } catch (error) {
+            sendJson({ ok: false, error: String(error?.message ?? error) }, 500);
+          }
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/socialV2/retire-sessions') {
+          const cfgToken = String(req.headers['x-console-token'] || '');
+          if (cfgToken !== String(cfg.consoleToken || '')) { sendJson({ ok: false, error: '需要控制台令牌' }, 401); return; }
+          const retired = [];
+          for (const key of Object.keys(state.sessions || {})) {
+            const sid = state.sessions[key];
+            if (!sid) continue;
+            try { stopRetiredSessionWork(sid, key); } catch (error) { log('[memory] 停旧会话失败 ' + key + '：' + (error?.message ?? error)); }
+            try { retireSession(key); } catch (error) { log('[memory] 退役失败 ' + key + '：' + (error?.message ?? error)); continue; }
+            retired.push(key);
+          }
+          saveState();
+          log(`[memory] 控制台重启会话：${retired.length} 个（记忆/唤醒配置保留）`);
+          sendJson({ ok: true, retired });
+          return;
+        }
         if (req.method === 'GET' && url.pathname === '/api/socialV2/memory') {
           const key = String(url.searchParams.get('key') ?? '').trim();
           const category = String(url.searchParams.get('category') ?? '').trim();
@@ -7213,7 +7328,7 @@ async function main() {
           const content = String(body.content ?? '').trim();
           const target = String(body.target ?? '').trim();
           if (!key || !category) { sendJson({ ok: false, error: 'key/category 不能为空' }, 400); return; }
-          if (!['activeTopic', 'pendingThought', 'memberImpression'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression' }, 400); return; }
+          if (!['activeTopic', 'pendingThought', 'memberImpression', 'selfNote'].includes(category)) { sendJson({ ok: false, error: 'category 必须是 activeTopic / pendingThought / memberImpression / selfNote' }, 400); return; }
           if (category === 'memberImpression' && !target) { sendJson({ ok: false, error: 'memberImpression 需要 target 指定群友名字' }, 400); return; }
           if (category === 'memberImpression' && ['__proto__', 'constructor', 'prototype'].includes(target)) { sendJson({ ok: false, error: '非法的群友名字' }, 400); return; }
           if (category !== 'memberImpression' && !content) { sendJson({ ok: false, error: '该类别需要 content 指定要删除的记忆内容' }, 400); return; }
@@ -7249,32 +7364,6 @@ async function main() {
           sendJson({ ok: true, key, category: category || 'all', memory: formatMemoryV2(st) });
           return;
         }
-        // ── 好感度：查看/调整（操作者通道，凭控制台令牌；AI 只在唤醒提示里读到分数） ──
-        if ((req.method === 'GET' || req.method === 'POST') && url.pathname === '/api/socialV2/affinity') {
-          try {
-            const body = req.method === 'POST' ? await readBody() : {};
-            const key = String(body.key ?? url.searchParams.get('key') ?? '').trim();
-            const canonical = canonicalV2Key(key);
-            if (!canonical) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
-            if (req.method === 'POST') {
-              const raw = Number(body.affinity);
-              if (!Number.isFinite(raw)) { sendJson({ ok: false, error: 'affinity 必须是 0~100 的数字' }, 400); return; }
-              const v = setAffinityV2(canonical, raw);
-              log(`[affinity] 手动设置 ${canonical} = ${v}`);
-              sendJson({ ok: true, key: canonical, affinity: v, stage: affinityStageOf(v).name });
-              return;
-            }
-            const v = affinityOf(getSocialV2State(canonical));
-            sendJson({
-              ok: true, key: canonical, affinity: v, stage: affinityStageOf(v).name,
-              stages: AFFINITY_STAGES.map((s) => `${s.name} ${s.min}~${s.max}`)
-            });
-          } catch (error) {
-            sendJson({ ok: false, error: String(error?.message ?? error) }, 400);
-          }
-          return;
-        }
-
         // ── 二代黑话学习（reserved2）：AI 查询/提交黑话候选 ─────────────────
         if (req.method === 'GET' && url.pathname === '/api/socialV2/slang/query') {
           const key = String(url.searchParams.get('key') ?? '').trim();
@@ -7427,9 +7516,8 @@ async function main() {
           return;
         }
 
-        // ── 语音转写 / 视频抽帧（MCP qq_transcribe_voice / qq_video_frames 走这里） ──
-        if (req.method === 'GET' && (url.pathname === '/api/media/audio' || url.pathname === '/api/media/video')) {
-          const isAudio = url.pathname === '/api/media/audio';
+        // ── 视频抽帧（MCP qq_video_frames 走这里） ──────────────────────────
+        if (req.method === 'GET' && url.pathname === '/api/media/video') {
           const key = String(url.searchParams.get('key') ?? '').trim();
           const messageId = String(url.searchParams.get('messageId') ?? '').trim();
           const agentToken = String(req.headers['x-agent-token'] ?? '').trim();
@@ -7447,45 +7535,27 @@ async function main() {
             sendJson({ ok: false, error: '当前模式不允许读取该会话' }, 403);
             return;
           }
-          const flag = isAudio ? 'transcribeVoice' : 'videoFrames';
-          if (agentToken && !v2ToolEnabled(flag)) { sendJson({ ok: false, error: `工具未启用：${flag}` }, 403); return; }
-          const wanted = isAudio ? 'record' : 'video';
+          if (agentToken && !v2ToolEnabled('videoFrames')) { sendJson({ ok: false, error: '工具未启用：videoFrames' }, 403); return; }
           const mediaList = findMessageMedia(key, messageId).filter((m) => {
             if (!m) return false;
-            if (m.kind === wanted) return true;
-            // 历史消息里视频/语音曾被归一成 image，按扩展名兜底识别。
-            if (wanted === 'video' && m.kind === 'image' && /\.(mp4|mov|m4v|webm|mkv)$/i.test(String(m.file || m.url || ''))) return true;
-            if (wanted === 'record' && m.kind === 'image' && /\.(amr|silk|mp3|wav|ogg|m4a)$/i.test(String(m.file || m.url || ''))) return true;
-            return false;
+            if (m.kind === 'video') return true;
+            // 兼容历史：视频曾被归一成 image，按扩展名兜底。
+            return m.kind === 'image' && /\.(mp4|mov|m4v|webm|mkv)$/i.test(String(m.file || m.url || ''));
           });
           if (!mediaList.length) {
-            sendJson({ ok: true, messageId, empty: true, error: `这条消息里没有${isAudio ? '语音' : '视频'}` });
+            sendJson({ ok: true, messageId, empty: true, error: '这条消息里没有视频' });
             return;
           }
-          // 历史消息里视频/语音的 kind 曾按图片归一；这里按本次请求的语义纠正，
-          // 否则 fetchMediaBytes 会按图片校验，MP4 会被 safeFetchBuffer 拒成「不是有效图片」。
-          const item = { ...mediaList[0], kind: isAudio ? 'record' : 'video' };
+          const item = { ...mediaList[0], kind: 'video' };
           try {
-            if (isAudio) {
-              const fetched = await fetchMediaBytes(item, mediaCfg().maxAudioBytes);
-              const wav = await toWav16k(fetched.buffer);
-              const asr = await callAsrService(wav);
-              log(`[media] 语音转写 ${key} ${messageId}: ${String(asr.text ?? '').slice(0, 40)}`);
-              sendJson({
-                ok: true, messageId, text: asr.text ?? '',
-                duration: asr.duration ?? item.duration ?? null,
-                elapsed: asr.elapsed ?? null, via: fetched.via
-              });
-            } else {
-              const count = Math.min(Math.max(Number(url.searchParams.get('count')) || 4, 1), 6);
-              const fetched = await fetchMediaBytes(item, mediaCfg().maxVideoBytes);
-              const frames = await extractVideoFrames(fetched.buffer, count);
-              log(`[media] 视频抽帧 ${key} ${messageId}: ${frames.length} 帧`);
-              sendJson({ ok: true, messageId, frames, duration: item.duration ?? null, via: fetched.via });
-            }
+            const count = Math.min(Math.max(Number(url.searchParams.get('count')) || 4, 1), 6);
+            const fetched = await fetchVideoBytes(item, videoCfg().maxVideoBytes);
+            const frames = await extractVideoFrames(fetched.buffer, count);
+            log(`[media] 视频抽帧 ${key} ${messageId}: ${frames.length} 帧`);
+            sendJson({ ok: true, messageId, frames, duration: item.duration ?? null, via: fetched.via });
           } catch (error) {
-            log(`${isAudio ? '语音转写' : '视频抽帧'}失败 ${key} ${messageId}: ${error?.message ?? error}`);
-            sendJson({ ok: false, error: `${isAudio ? '语音转写' : '视频抽帧'}失败：${error?.message ?? error}` }, 500);
+            log(`视频抽帧失败 ${key} ${messageId}: ${error?.message ?? error}`);
+            sendJson({ ok: false, error: `视频抽帧失败：${error?.message ?? error}` }, 500);
           }
           return;
         }
@@ -7611,7 +7681,6 @@ async function main() {
           const oldSessionId = state.sessions[key];
           delete state.sessions[key];
           modelAppliedSessions.delete(oldSessionId);
-          sessionPromptTokens.delete(oldSessionId);
           // 权限元数据必须与映射一起删除，否则会永久残留在 sessions.json 里。
           delete state.sessionPolicies[key];
           reverse.delete(oldSessionId);
@@ -7631,9 +7700,6 @@ async function main() {
           queuedHintAt.delete(key);
           sessionPromises.delete(key);
           drainPromptQueue(key, '会话已重置');
-          // 重置后旧会话的长轮询租约必须一起作废，否则新会话在租约到期前调用
-          // qq_wait_for_messages 会一直收到 429。
-          activeWaits.delete(canonicalV2Key(key) ?? key);
           social.recentMessages.delete(key);
           messageMediaStore.delete(key);
           social.pendingSummaries.delete(key);
@@ -7785,15 +7851,61 @@ async function main() {
   // 更新 lastAiReplyAt / 活跃调度，实际群里什么都没收到，而且只有一行滚动日志能看出问题。
   const lastSendFailed = new Map(); // key -> true（下一次成功即清除）
 
-  // 出错时给群友看的话：一句短的、她口吻的带过；真正的错误只进日志，不进群。
+  // 出错提示：同一个会话 10 分钟内只发一次，避免连续失败时刷屏；原文只进日志。
   const SOFT_ERROR_LINES = [
     '嗯……卡了一下。等下。',
     '我这会儿有点乱。等会儿再说吧。',
     '……没听清。再来一次。',
     '欸，走神了。你刚说什么？'
   ];
-  function softErrorLine() {
+  const SOFT_ERROR_COOLDOWN_MS = 10 * 60 * 1000;
+  const softErrorSentAt = new Map();
+  function softErrorFor(key) {
+    const now = Date.now();
+    const last = softErrorSentAt.get(key) ?? 0;
+    if (now - last < SOFT_ERROR_COOLDOWN_MS) return null;
+    softErrorSentAt.set(key, now);
     return SOFT_ERROR_LINES[Math.floor(Math.random() * SOFT_ERROR_LINES.length)];
+  }
+
+
+  // ── 防重复：发送前和自己最近说过的话做近似比对 ────────────────────────────
+  function normForDedupeV2(s) {
+    return String(s || '').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
+  }
+  function bigramSetV2(s) {
+    const out = new Set();
+    for (let i = 0; i < s.length - 1; i += 1) out.add(s.slice(i, i + 2));
+    return out;
+  }
+  function nearDuplicateV2(a, b) {
+    if (!a || !b) return false;
+    const A = bigramSetV2(a);
+    const B = bigramSetV2(b);
+    if (!A.size || !B.size) return a === b;
+    let inter = 0;
+    for (const x of A) if (B.has(x)) inter += 1;
+    return inter / Math.min(A.size, B.size) >= 0.75;
+  }
+  function shouldSkipDuplicateV2(key, part) {
+    try {
+      const norm = normForDedupeV2(part);
+      if (norm.length < 8) return false;
+      const st = getSocialV2State(key);
+      const now = Date.now();
+      const recent = (st.recentMessages || [])
+        .filter((m) => m && m.isSelf && now - Number(m.time || 0) < 60 * 60 * 1000)
+        .slice(-8);
+      for (const m of recent) {
+        const prev = normForDedupeV2(m.plain || m.text || '');
+        if (prev.length < 8) continue;
+        if (nearDuplicateV2(norm, prev)) {
+          log('[dedupe] ' + key + ' 跳过近似重复：' + String(part).slice(0, 40));
+          return true;
+        }
+      }
+    } catch {}
+    return false;
   }
 
   function sendToQQ(key, msg) {
@@ -7803,6 +7915,7 @@ async function main() {
     const parts = splitForQQ(safeMsg);
     lastSendFailed.delete(key);
     for (const part of parts) {
+      if (shouldSkipDuplicateV2(key, part)) continue;
       sendChain = sendChain
         .then(async () => {
           assertSendAllowed();
@@ -8423,180 +8536,6 @@ async function main() {
     return parts;
   }
 
-  // ── 语音转写 / 视频抽帧 ────────────────────────────────────────────────
-  // 这两个能力**只在对方明确要求时**才被调用（见 MCP 工具的 description 与角色卡）。
-  // 桥接不会自己转录/抽帧：一条语音默认只是一个 [语音] 占位，避免每条消息都烧 CPU。
-  function mediaCfg() {
-    const m = cfg.socialV2?.media ?? {};
-    return {
-      asrUrl: String(m.asrUrl ?? 'http://127.0.0.1:19881/asr'),
-      asrToken: String(m.asrToken ?? 'feather-asr-2026'),
-      maxVideoBytes: Math.max(1, Number(m.maxVideoBytes) || 60 * 1024 * 1024),
-      maxAudioBytes: Math.max(1, Number(m.maxAudioBytes) || 20 * 1024 * 1024)
-    };
-  }
-
-  // ffmpeg 定位：优先仓库自带的 bin/ffmpeg.exe（服务器上没有系统 ffmpeg），
-  // 再退回 PATH —— 与 voice-core 的 resolveFfmpeg 保持同一套规则。
-  function ffmpegExecutable() {
-    const local = path.join(ROOT, 'bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
-    try { if (fs.statSync(local).isFile()) return local; } catch {}
-    return resolveFfmpeg({});
-  }
-
-  function runFfmpeg(args, timeoutMs = 120000) {
-    return new Promise((resolve, reject) => {
-      let child;
-      try {
-        // stdio 必须 pipe 到我们自己手里：不落文件、不走 shell，参数里也没有用户可控字符串。
-        child = spawn(ffmpegExecutable(), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      } catch (error) { reject(error); return; }
-      const chunks = [];
-      let stderr = '';
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        try { child.kill('SIGKILL'); } catch {}
-        reject(new Error(`ffmpeg 超时（${timeoutMs}ms）`));
-      }, timeoutMs);
-      child.stdout.on('data', (d) => chunks.push(d));
-      child.stderr.on('data', (d) => { if (stderr.length < 8000) stderr += d.toString('utf8'); });
-      child.on('error', (error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(error);
-      });
-      child.on('close', (code) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        if (code === 0) resolve({ buffer: Buffer.concat(chunks), stderr });
-        else reject(new Error(`ffmpeg 退出码 ${code}：${stderr.slice(-300)}`));
-      });
-    });
-  }
-
-  // 取一条媒体（语音/视频）的原始字节：先直链，再退回 OneBot action（网关本地缓存）。
-  async function fetchMediaBytes(media, maxBytes) {
-    const isImage = media?.kind === 'image';
-    const pickFetcher = isImage ? safeFetchBuffer : safeFetchBinary;
-    const url = /^https?:\/\//i.test(String(media?.url ?? '')) ? String(media.url) : '';
-    if (url) {
-      try {
-        const fetched = await pickFetcher(url, maxBytes);
-        if (fetched?.buffer?.length) return { buffer: fetched.buffer, via: 'url' };
-      } catch (error) {
-        log(`[media] 直链下载失败（${media?.kind}）：${error?.message ?? error}`);
-      }
-    }
-    const action = media?.kind === 'record' ? 'get_record' : 'get_file';
-    const params = { file: String(media?.file ?? '') };
-    if (media?.kind === 'record') params.out_format = 'wav';
-    let info = null;
-    try { info = await bot.request(action, params); } catch (error) {
-      log(`[media] ${action} 失败：${error?.message ?? error}`);
-    }
-    const obj = info && typeof info === 'object' ? (info.data ?? info) : {};
-    const b64 = obj.base64 ?? obj.data;
-    if (typeof b64 === 'string' && b64.length > 64) {
-      const clean = b64.startsWith('base64://') ? b64.slice(9) : b64;
-      const buffer = Buffer.from(clean, 'base64');
-      if (buffer.length) return { buffer, via: action };
-    }
-    if (typeof obj.url === 'string' && /^https?:\/\//i.test(obj.url)) {
-      try {
-        const fetched = await pickFetcher(obj.url, maxBytes);
-        if (fetched?.buffer?.length) return { buffer: fetched.buffer, via: `${action}/url` };
-      } catch {}
-    }
-    if (typeof obj.file === 'string' && obj.file && fs.existsSync(obj.file) && isSafeLocalMediaPath(obj.file)) {
-      const stat = fs.statSync(obj.file);
-      if (stat.size > 0 && stat.size <= maxBytes) return { buffer: fs.readFileSync(obj.file), via: `${action}/file` };
-    }
-    throw new Error('拿不到媒体文件：直链和网关缓存都失败了');
-  }
-
-  // 任意音频 → 16k 单声道 wav（ASR 服务只收这个格式，省得在 Python 侧再猜编码）
-  async function toWav16k(buffer) {
-    const stamp = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-    const input = path.join(os.tmpdir(), `qq-asr-${stamp}`);
-    const output = `${input}.wav`;
-    fs.writeFileSync(input, buffer);
-    try {
-      await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-y', '-i', input, '-ac', '1', '-ar', '16000', '-f', 'wav', output], 90000);
-      return fs.readFileSync(output);
-    } finally {
-      try { fs.unlinkSync(input); } catch {}
-      try { fs.unlinkSync(output); } catch {}
-    }
-  }
-
-  async function callAsrService(wavBuffer) {
-    const { asrUrl, asrToken } = mediaCfg();
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), 180000);
-    try {
-      const res = await fetch(asrUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-asr-token': asrToken },
-        body: JSON.stringify({ wav_b64: wavBuffer.toString('base64') }),
-        signal: ac.signal
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data?.ok === false) throw new Error(data?.error || `ASR 服务返回 ${res.status}`);
-      return data;
-    } finally { clearTimeout(timer); }
-  }
-
-  // 视频 → N 张代表帧：先探时长再按等间隔采样（thumbnail 在短视频上只能出 1 帧，不能依赖）
-  async function probeDurationMs(input) {
-    return await new Promise((resolve) => {
-      let err = '';
-      let child;
-      try {
-        child = spawn(ffmpegExecutable(), ['-hide_banner', '-i', input], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-      } catch { resolve(null); return; }
-      child.stderr.on('data', (d) => { err += d.toString('utf8'); if (err.length > 40000) err = err.slice(-40000); });
-      child.on('error', () => resolve(null));
-      child.on('close', () => {
-        const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(err);
-        resolve(m ? Math.round((Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000) : null);
-      });
-    });
-  }
-
-  async function extractVideoFrames(buffer, count) {
-    const stamp = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-    const input = path.join(os.tmpdir(), `qq-video-${stamp}.mp4`);
-    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-frames-'));
-    fs.writeFileSync(input, buffer);
-    const pattern = path.join(outDir, 'f%02d.jpg');
-    const scale = "scale='min(960,iw)':-2";
-    try {
-      const durMs = await probeDurationMs(input);
-      const args = ['-hide_banner', '-loglevel', 'error', '-y', '-i', input];
-      if (durMs && durMs > 800) {
-        const interval = Math.max(0.2, durMs / 1000 / count);
-        args.push('-vf', `fps=1/${interval.toFixed(2)},${scale}`);
-      } else {
-        args.push('-vf', `thumbnail=100,${scale}`);
-      }
-      args.push('-frames:v', String(count), '-q:v', '4', pattern);
-      await runFfmpeg(args, 180000);
-      const files = fs.readdirSync(outDir).filter((f) => f.endsWith('.jpg')).sort();
-      return files.map((f, i) => ({
-        index: i + 1,
-        mimeType: 'image/jpeg',
-        data: fs.readFileSync(path.join(outDir, f)).toString('base64')
-      }));
-    } finally {
-      try { fs.unlinkSync(input); } catch {}
-      try { fs.rmSync(outDir, { recursive: true, force: true }); } catch {}
-    }
-  }
-
   async function fetchMediaData(mediaList) {
     const out = [];
     let index = 0;
@@ -8666,26 +8605,151 @@ async function main() {
     return out;
   }
 
+  // ── 视频抽帧 ──────────────────────────────────────────────────────────
+  // 只在对方明确要求「看看这个视频」时才被调用（见 MCP 工具的 description），
+  // 桥接不会主动抽帧：一条视频默认只是一个 [视频] 占位，避免每条消息都烧 CPU。
+  function videoCfg() {
+    const m = cfg.socialV2?.media ?? {};
+    return { maxVideoBytes: Math.max(1, Number(m.maxVideoBytes) || 60 * 1024 * 1024) };
+  }
+
+  // ffmpeg 定位：优先仓库自带的 bin/ffmpeg.exe（服务器上没有系统 ffmpeg），再退回配置/PATH。
+  function ffmpegExecutable() {
+    const local = path.join(ROOT, 'bin', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+    try { if (fs.statSync(local).isFile()) return local; } catch {}
+    const configured = process.env.FFMPEG_PATH || cfg.socialV2?.media?.ffmpegPath || cfg.socialV2?.voice?.ffmpegPath;
+    return configured ? String(configured) : 'ffmpeg';
+  }
+
+  function runFfmpeg(args, timeoutMs = 120000) {
+    return new Promise((resolve, reject) => {
+      let child;
+      try {
+        child = spawn(ffmpegExecutable(), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch (error) { reject(error); return; }
+      const chunks = [];
+      let stderr = '';
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try { child.kill('SIGKILL'); } catch {}
+        reject(new Error(`ffmpeg 超时（${timeoutMs}ms）`));
+      }, timeoutMs);
+      child.stdout.on('data', (d) => chunks.push(d));
+      child.stderr.on('data', (d) => { if (stderr.length < 8000) stderr += d.toString('utf8'); });
+      child.on('error', (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.on('close', (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (code === 0) resolve({ buffer: Buffer.concat(chunks), stderr });
+        else reject(new Error(`ffmpeg 退出码 ${code}：${stderr.slice(-300)}`));
+      });
+    });
+  }
+
+  // 取一条视频的原始字节：先直链（MP4 不是图片，必须用 safeFetchBinary），再退回网关缓存。
+  async function fetchVideoBytes(media, maxBytes) {
+    const url = /^https?:\/\//i.test(String(media?.url ?? '')) ? String(media.url) : '';
+    if (url) {
+      try {
+        const fetched = await safeFetchBinary(url, maxBytes);
+        if (fetched?.buffer?.length) return { buffer: fetched.buffer, via: 'url' };
+      } catch (error) {
+        log(`[media] 视频直链下载失败：${error?.message ?? error}`);
+      }
+    }
+    let info = null;
+    try { info = await bot.request('get_file', { file: String(media?.file ?? '') }); } catch (error) {
+      log(`[media] get_file 失败：${error?.message ?? error}`);
+    }
+    const obj = info && typeof info === 'object' ? (info.data ?? info) : {};
+    const b64 = obj.base64 ?? obj.data;
+    if (typeof b64 === 'string' && b64.length > 64) {
+      const clean = b64.startsWith('base64://') ? b64.slice(9) : b64;
+      const buffer = Buffer.from(clean, 'base64');
+      if (buffer.length) return { buffer, via: 'get_file' };
+    }
+    if (typeof obj.url === 'string' && /^https?:\/\//i.test(obj.url)) {
+      try {
+        const fetched = await safeFetchBinary(obj.url, maxBytes);
+        if (fetched?.buffer?.length) return { buffer: fetched.buffer, via: 'get_file/url' };
+      } catch {}
+    }
+    if (typeof obj.file === 'string' && obj.file && fs.existsSync(obj.file) && isSafeLocalMediaPath(obj.file)) {
+      const stat = fs.statSync(obj.file);
+      if (stat.size > 0 && stat.size <= maxBytes) return { buffer: fs.readFileSync(obj.file), via: 'get_file/file' };
+    }
+    throw new Error('拿不到视频文件：直链和网关缓存都失败了');
+  }
+
+  async function probeDurationMs(input) {
+    return await new Promise((resolve) => {
+      let err = '';
+      let child;
+      try {
+        child = spawn(ffmpegExecutable(), ['-hide_banner', '-i', input], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+      } catch { resolve(null); return; }
+      child.stderr.on('data', (d) => { err += d.toString('utf8'); if (err.length > 40000) err = err.slice(-40000); });
+      child.on('error', () => resolve(null));
+      child.on('close', () => {
+        const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(err);
+        resolve(m ? Math.round((Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000) : null);
+      });
+    });
+  }
+
+  async function extractVideoFrames(buffer, count) {
+    const stamp = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const input = path.join(os.tmpdir(), `qq-video-${stamp}.mp4`);
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-frames-'));
+    fs.writeFileSync(input, buffer);
+    const pattern = path.join(outDir, 'f%02d.jpg');
+    const scale = "scale='min(960,iw)':-2";
+    try {
+      const durMs = await probeDurationMs(input);
+      const args = ['-hide_banner', '-loglevel', 'error', '-y', '-i', input];
+      if (durMs && durMs > 800) {
+        const interval = Math.max(0.2, durMs / 1000 / count);
+        args.push('-vf', `fps=1/${interval.toFixed(2)},${scale}`);
+      } else {
+        args.push('-vf', `thumbnail=100,${scale}`);
+      }
+      args.push('-frames:v', String(count), '-q:v', '4', pattern);
+      await runFfmpeg(args, 180000);
+      const files = fs.readdirSync(outDir).filter((f) => f.endsWith('.jpg')).sort();
+      return files.slice(0, count).map((f, i) => ({
+        index: i + 1,
+        mimeType: 'image/jpeg',
+        data: fs.readFileSync(path.join(outDir, f)).toString('base64')
+      }));
+    } finally {
+      try { fs.unlinkSync(input); } catch {}
+      try { fs.rmSync(outDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+
   function mediaHintFor(key, messageRef, mediaList) {
     if (!Array.isArray(mediaList) || mediaList.length === 0 || !messageRef) return '';
-    const images = mediaList.filter((m) => m?.kind === 'image' || m?.kind === 'sticker' || m?.kind === 'face');
-    const voices = mediaList.filter((m) => m?.kind === 'record');
-    const videos = mediaList.filter((m) => m?.kind === 'video');
-    const lines = [];
-    if (images.length) {
-      lines.push(`【图片/表情】本条消息包含 ${images.length} 个图片/表情（消息ID=${messageRef}）。如需要查看/识别，请调用 mcp__snowluma__qq_get_message_images，参数 key="${key}", messageId="${messageRef}"。`);
+    const videos = mediaList.filter((m) => m && m.kind === 'video').length;
+    const images = mediaList.filter((m) => m && m.kind !== 'video').length;
+    const parts = [];
+    if (images > 0) parts.push(`${images} 个图片/表情`);
+    if (videos > 0) parts.push(`${videos} 个视频`);
+    const what = parts.length ? parts.join('、') : `${mediaList.length} 个媒体`;
+    const videoHint = videos > 0
+      ? ` 要看视频画面请调用 mcp__snowluma__qq_video_frames（key="${key}", messageId="${messageRef}"）；帧是静音的，听不到声音。`
+      : '';
+    if (currentMode === 'reserved2') {
+      return `\n【媒体】本条消息包含 ${what}（消息ID=${messageRef}）。图片/表情可用 mcp__snowluma__qq_get_message_images 查看。${videoHint}`;
     }
-    if (voices.length) {
-      lines.push(`【语音】本条消息包含 ${voices.length} 条语音（消息ID=${messageRef}）。默认只当作 [语音] 占位；**只有对方明确要求**（「听听这条」「说了什么」「翻译一下」）才调用 mcp__snowluma__qq_transcribe_voice，参数 key="${key}", messageId="${messageRef}"。`);
-    }
-    if (videos.length) {
-      lines.push(`【视频】本条消息包含 ${videos.length} 个视频（消息ID=${messageRef}）。默认只当作 [视频] 占位；**只有对方明确要求**（「看看这个视频」「视频里是什么」）才调用 mcp__snowluma__qq_video_frames，参数 key="${key}", messageId="${messageRef}"。`);
-    }
-    if (currentMode !== 'reserved2') {
-      // 一代/普通模式没有这些按需工具，只保留占位描述
-      return lines.length ? '\n' + lines.map((l) => l.replace(/。如需要[\s\S]*$/, '。').replace(/。默认[\s\S]*$/, '。')).join('\n') : '';
-    }
-    return '\n' + lines.join('\n');
+    return `\n【媒体】本条消息包含 ${what}（消息ID=${messageRef}）。${videoHint}`;
   }
 
   function findMessageMedia(key, ref) {
@@ -8696,8 +8760,8 @@ async function main() {
       try {
         const st = getSocialV2State(key);
         if (st) {
-          // 未读可能比 recent 窗口活得更久。模型视图只保留精简句柄而不是传输 URL，
-          // 所以两个缓冲区都必须能解析出来。
+          // Unread can outlive the recent window. Compact model views retain
+          // handles instead of transport URLs, so both buffers must resolve.
           for (const messages of [st.recentMessages, st.unread]) {
             const found = (Array.isArray(messages) ? messages : []).find((m) => m && (String(m.messageId || '') === refStr || String(m.seq || '') === refStr));
             if (found && Array.isArray(found.media) && found.media.length) return found.media;
@@ -8829,9 +8893,13 @@ async function main() {
     return true;
   }
 
+  // 会话模型应用去重：每个 DSH 会话在本进程内只 selectModel 一次；
+  // 控制台热切换思考强度时递增 modelSelectionEpoch，使旧记录失效并在下一条消息重新应用。
+  //
   // 线路解析：默认 cfg.dsh.provider/model；cfg.dsh.modelRoutes 可按会话 key 覆盖，
   // 例如让某几个群走另一家中转，其余群用默认线路。覆盖项只允许 provider/model/reasoningEffort，
   // 避免把任意字段塞进 selectModel 参数里。
+  const modelAppliedSessions = new Map(); // sessionId -> 已应用的「线路 + epoch」戳
   const MODEL_ROUTE_FIELDS = ['provider', 'model', 'reasoningEffort'];
 
   function normalizeModelRoute(raw) {
@@ -8859,80 +8927,68 @@ async function main() {
     };
   }
 
-  // 会话模型应用去重：每个 DSH 会话在本进程内只 selectModel 一次；
-  // 控制台热切换思考强度时递增 modelSelectionEpoch，使旧记录失效并在下一条消息重新应用。
-  // 四种 QQ 模式共用 DSH 会话，统一强制使用多模态模型 DeepSeek-V41-Flash（id: deepseek-flash）；
-  // 它同时支持 text/image 输入，取代已下线的 deepseek-v4-flash-vision-exp。
-  const modelAppliedSessions = new Map(); // sessionId -> 已应用的 modelSelectionEpoch
   // 返回 'applied' | 'not-found' | 'failed'。
   // 'not-found' 表示 DSH 侧会话已经不存在（DSH 重启、异常退出、归档竞态），
   // 本地映射已失效，调用方必须退役重建，否则每条消息都会对着一个不存在的会话重试。
-  // 线路不支持思考档位时（第三方 provider 常见），之后一律不带该字段
-  let reasoningEffortUnsupported = false;
   async function ensureChatModel(sessionId, key = null) {
     const route = resolveModelRoute(key);
-    const provider = route.provider;
-    const model = route.model;
-    const skipEffort = cfg.dsh?.skipReasoningEffort === true;
-    const effort = route.effort || (skipEffort ? '' : REASONING_EFFORT_DEFAULT);
-    // 去重戳带上线路：改 modelRoutes/全局线路后，下一条消息会重新 selectModel。
-    const stamp = `${provider}/${model}/${effort}/${modelSelectionEpoch}`;
+    const stamp = `${route.provider}/${route.model}/${route.effort}/${modelSelectionEpoch}`;
     if (modelAppliedSessions.get(sessionId) === stamp) return 'applied';
+
+    // 有些中转（如 ymb / mrfz）不声明思考档位，带 reasoningEffort 会被 DSH 直接拒绝成
+    // session/model-unavailable。所以「带档位」失败时自动退一步成「不带档位」再选一次。
+    const base = { sessionId, provider: route.provider, model: route.model };
+    // 固定档位：pinReasoningEffort=true 时永不发送 reasoningEffort（ymb/mrfz 等中转不认该字段）
+    const pinReasoningEffort = cfg.dsh?.pinReasoningEffort === true;
+    const variants = (!pinReasoningEffort && route.effort) ? [{ ...base, reasoningEffort: route.effort }, base] : [base];
     let lastError = null;
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      try {
-        const args = { sessionId, provider, model };
-        if (!reasoningEffortUnsupported && effort) args.reasoningEffort = effort;
-        const result = unwrap(await api.sessions.selectModel(args), 'session.selectModel');
-        modelAppliedSessions.set(sessionId, stamp);
-        const routeTag = key && route.matched ? ` (${key})` : '';
-        log(`已设置会话模型 ${sessionId}${routeTag} -> ${result.selected.provider}/${result.selected.model} (${result.selected.reasoningEffort ?? '默认'})${route.matched ? '（按 modelRoutes 覆盖）' : ''}`);
-        return 'applied';
-      } catch (error) {
-        lastError = error;
-        const msg = String(error?.message ?? error);
-        log(`设置会话模型失败 ${sessionId}（第 ${attempt}/3 次）: ${msg}`);
-        if (!reasoningEffortUnsupported && /does not support reasoning effort/i.test(msg)) {
-          reasoningEffortUnsupported = true;
-          log(`线路 ${provider}/${model} 不支持思考档位「${effort}」，改为不带档位重试`);
-          continue;
+
+    for (const params of variants) {
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+          const result = unwrap(await api.sessions.selectModel(params), 'session.selectModel');
+          modelAppliedSessions.set(sessionId, stamp);
+          const effortLabel = result.selected.reasoningEffort ? ` (${result.selected.reasoningEffort})` : '';
+          log(`已设置会话模型 ${sessionId}${key ? ` (${key})` : ''} -> ${result.selected.provider}/${result.selected.model}${effortLabel}${route.matched ? '（按 modelRoutes 覆盖）' : ''}`);
+          return 'applied';
+        } catch (error) {
+          lastError = error;
+          const message = String(error?.message ?? error);
+          if (/not[- ]?found/i.test(message)) {
+            // 终态失败：记下戳，避免退役前（或退役失败时）被反复重试刷屏。
+            modelAppliedSessions.set(sessionId, stamp);
+            log(`设置会话模型失败 ${sessionId}：${message}`);
+            return 'not-found';
+          }
+          if (params.reasoningEffort && /reasoning effort/i.test(message)) {
+            log(`线路 ${route.provider}/${route.model} 不支持思考档位「${params.reasoningEffort}」，改为不带档位重试`);
+            break; // 换下一个变体（不带 effort）
+          }
+          log(`设置会话模型失败 ${sessionId}（第 ${attempt}/2 次）: ${message}`);
+          if (attempt < 2) await sleep(1000);
         }
-        if (attempt < 3) await sleep(1000);
       }
-    }
-    const message = String(lastError?.message ?? lastError ?? '');
-    if (/not[- ]?found/i.test(message)) {
-      modelAppliedSessions.set(sessionId, stamp);
-      return 'not-found';
     }
     return 'failed';
   }
 
-  // ── 上下文精简（按年龄 + token 阈值退役会话，记忆/人设/最近消息保留） ──────
+  // ── 定期精简上下文：只丢「对话流水」，记忆/人设/最近消息全部保留 ──────────────
   //
-  // 为什么：DSH 会话历史只增不减（每轮的 prompt/回复/工具结果全部入史）。真正重要的
-  // 信息（记忆、群友印象、活跃话题、好感度）都在 social-v2.json 里每次唤醒重新注入，
-  // 所以定期退役会话 =「清空流水账，保留档案」。两条触发线：
-  //   ① 年龄：socialV2.contextSlim.everyHours（默认 72h）；
-  //   ② token：最近一次请求的输入总量超过 socialV2.contextSlim.maxHistoryTokens（默认 80k）
-  //      ——暴聊群的历史会在年龄到点前就涨过模型上下文的安全线，实测有会话 13 小时涨到 121k。
+  // 为什么这么做：每回合的 token 大头是 DSH 会话历史（实测这个群每回合 ~5~7 万）。
+  // 会话历史会无限增长，而真正重要的信息（记忆条目、群友印象、活跃话题）都落在
+  // social-v2.json 里，每次唤醒都会重新注入 prompt —— 所以定期把 DSH 会话退役、
+  // 让下一条消息重建，等于「清空流水账，保留档案」。
   const CONTEXT_SLIM_DEFAULT_HOURS = 72;
-  const CONTEXT_SLIM_MAX_TOKENS_DEFAULT = 80000;
   let contextSlimTimer = null;
   function contextSlimHours() {
     const n = Number(cfg.socialV2?.contextSlim?.everyHours);
     return n > 0 ? n : CONTEXT_SLIM_DEFAULT_HOURS;
-  }
-  function contextSlimMaxTokens() {
-    const n = Number(cfg.socialV2?.contextSlim?.maxHistoryTokens);
-    return n > 0 ? n : CONTEXT_SLIM_MAX_TOKENS_DEFAULT;
   }
   function slimContextsOnce(force = false) {
     const sc = cfg.socialV2?.contextSlim ?? {};
     if (force !== true && sc.enabled === false) return { slimmed: [], skipped: 'disabled' };
     const hours = contextSlimHours();
     const cutoff = Date.now() - hours * 3600 * 1000;
-    const maxTokens = contextSlimMaxTokens();
     const done = [];
     for (const key of Object.keys(state.sessions || {})) {
       const sid = state.sessions[key];
@@ -8940,13 +8996,6 @@ async function main() {
       try {
         if (isConversationBusyV2(key, getSocialV2State(key))) continue;
       } catch { /* 状态读不到就跳过，绝不因此误退役 */ }
-      // token 阈值先于年龄判断；读数缺失（重启后该会话还没发过言）时不动，等下一轮产生读数再判。
-      const promptTokens = sessionPromptTokens.get(sid) ?? 0;
-      if (maxTokens > 0 && promptTokens > maxTokens) {
-        retireSession(key);
-        done.push(`${key}(输入${Math.round(promptTokens / 1000)}k>阈值${Math.round(maxTokens / 1000)}k)`);
-        continue;
-      }
       const dir = path.join(os.homedir(), '.dsh', 'sessions', '--C-qq-bridge-state-agents--', sid);
       let born = 0;
       try {
@@ -8965,13 +9014,137 @@ async function main() {
   }
   function startContextSlimV2() {
     if (contextSlimTimer) return;
-    log(`[contextSlim] 已启用：每 ${contextSlimHours()} 小时检查一次会话年龄，超龄就退役重建（记忆保留）；token阈值 ${Math.round(contextSlimMaxTokens() / 1000)}k（最近一次请求输入超限即退役，已播种 ${sessionPromptTokens.size} 个会话读数）`);
+    log(`[contextSlim] 已启用：每 ${contextSlimHours()} 小时检查一次会话年龄，超龄就退役重建（记忆保留）`);
     setTimeout(() => { try { slimContextsOnce(); } catch (e) { log('[contextSlim] 首次检查失败：' + (e?.message ?? e)); } }, 60 * 1000).unref?.();
     contextSlimTimer = setInterval(() => {
       try { slimContextsOnce(); } catch (e) { log('[contextSlim] 检查失败：' + (e?.message ?? e)); }
     }, 3600 * 1000);
     contextSlimTimer.unref?.();
   }
+  // ── 记忆链：空闲压缩 + 话题衰减 ─────────────────────────────────────────
+  let memoryChainTimer = null;
+  function memoryChainCfg() { return cfg.socialV2?.memoryChain ?? {}; }
+
+  function startMemoryChainJobs() {
+    if (memoryChainTimer) return;
+    try {
+      const marker = path.join(memoryChain.dir, '.backfilled');
+      if (!fs.existsSync(marker)) {
+        let n = 0;
+        for (const [key, st] of socialV2.conversations) {
+          for (const m of st.recentMessages || []) {
+            if (!m || !(m.plain || m.text)) continue;
+            try {
+              memoryChain.archive({ key, id: m.messageId, t: m.time, sender: m.sender, isSelf: !!m.isSelf, text: m.plain || m.text });
+              n += 1;
+            } catch {}
+          }
+        }
+        fs.writeFileSync(marker, String(Date.now()), 'utf8');
+        log(`[memory] 已回填 ${n} 条历史消息到原文库`);
+      }
+    } catch (error) { log('[memory] 回填失败 ' + (error?.message ?? error)); }
+    const mc = memoryChainCfg();
+    if (mc.enabled === false) { log('[memory] 记忆链已关闭'); return; }
+    const minutes = Math.max(1, Number(mc.checkMinutes) || 5);
+    memoryChainTimer = setInterval(() => { void compressIdleConversations(); }, minutes * 60000);
+    memoryChainTimer.unref?.();
+    setTimeout(() => { void compressIdleConversations(); }, 120 * 1000).unref?.();
+    log(`[memory] 记忆链已启用：每 ${minutes} 分钟检查一次，闲置 >${Number(mc.idleMinutes) || 30} 分钟且输入 >${Number(mc.maxInputTokens) || 50000} token 才压缩；原文库 ${memoryChain.count()} 条`);
+  }
+
+  async function summarizeConversation(key) {
+    const st = getSocialV2State(key);
+    const msgs = (st.recentMessages || []).filter((m) => !m.biliBrief && (m.plain || m.text)).slice(-60);
+    if (msgs.length < 8) return '';
+    const apiKey = fastProviderKeyV2();
+    if (!apiKey) return '';
+    const base = String(cfg.socialV2?.fastReply?.baseUrl || 'https://88api.ai/v1').replace(/\/+$/, '');
+    const model = String(cfg.socialV2?.fastReply?.model || 'deepseek-v4.1-flash');
+    const lines = msgs.map((m) => (m.isSelf ? selfNameV2() : (m.sender || '群友')) + '：' + String(m.plain || m.text || '').slice(0, 80));
+    const prompt = `把下面这段聊天压缩成不超过 150 字的摘要，只保留：聊了什么、对方是谁、有什么约定或待办、情绪基调。不要评价、不要分点、不要用“这段对话”开头。\n\n${lines.join('\n')}`;
+    const res = await fetch(base + '/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: '你是一个记忆整理器，只输出摘要正文，不要任何前缀。' },
+          { role: 'user', content: prompt }
+        ],
+        temperature: 0.3,
+        max_tokens: 1500
+      }),
+      signal: AbortSignal.timeout(30000)
+    });
+    if (!res.ok) { const errText = await res.text(); throw new Error('HTTP ' + res.status + ' ' + errText.slice(0, 200)); }
+    const data = await parseChatCompletion(res);
+    const text = String(data?.choices?.[0]?.message?.content || '').trim();
+    if (!text) log('[memory] 摘要为空：HTTP ' + res.status + ' finish=' + String(data?.choices?.[0]?.finish_reason));
+    return text;
+  }
+
+  function decayTopicsForAll() {
+    const days = Math.max(1, Number(memoryChainCfg().archiveDays) || 14);
+    const cutoff = Date.now() - days * 86400000;
+    let archived = 0;
+    for (const [key, st] of socialV2.conversations) {
+      const list = Array.isArray(st.activeTopics) ? st.activeTopics : [];
+      if (!list.length) continue;
+      const keep = [];
+      for (const tp of list) {
+        if (!tp || !tp.text) continue;
+        const last = Number(tp.lastMentionAt || tp.createdAt || 0);
+        if (last && last < cutoff && !tp.pendingQuestion) {
+          try { memoryChain.archiveTopic(key, tp); archived += 1; } catch {}
+        } else {
+          keep.push(tp);
+        }
+      }
+      if (keep.length !== list.length) { st.activeTopics = keep; saveSocialV2State(); }
+    }
+    if (archived) log(`[memory] 归档了 ${archived} 条超过 ${days} 天未提及的话题`);
+  }
+
+  // 纯快速通道没有 agent 会话，用最近消息的字符数粗估 token（中文约 1.6 字符/token）。
+  function estimateConversationTokens(st) {
+    const msgs = (st && st.recentMessages) || [];
+    let chars = 0;
+    for (const m of msgs) chars += String((m && (m.plain || m.text)) || "").length;
+    return Math.round(chars / 1.6);
+  }
+
+  async function compressIdleConversations() {
+    try {
+      const mc = memoryChainCfg();
+      if (mc.enabled === false) return;
+      decayTopicsForAll();
+      const idleMs = Math.max(5, Number(mc.idleMinutes) || 30) * 60000;
+      const threshold = Math.max(10000, Number(mc.maxInputTokens) || 50000);
+      const now = Date.now();
+      for (const key of Object.keys(state.sessions || {})) {
+        const sid = state.sessions[key];
+        if (!sid) continue;
+        const st = getSocialV2State(key);
+        if (!st) continue;
+        try { if (isConversationBusyV2(key, st)) continue; } catch { continue; }
+        const lastAct = Number(st.lastIncomingAt || st.lastActionAt || 0);
+        if (!lastAct || now - lastAct < idleMs) continue;
+        const fastOnly = !sid;
+        const input = fastOnly ? estimateConversationTokens(st) : memoryChain.inputOf(sid);
+        const need = fastOnly ? Math.max(6, Number(mc.fastMessageThreshold) || 40) : threshold;
+        if (fastOnly ? (st.recentMessages || []).length < need : input < need) continue;
+        let summary = '';
+        try { summary = await summarizeConversation(key); } catch (error) { log(`[memory] 摘要失败 ${key}：${error?.message ?? error}`); }
+        if (summary) memoryChain.addSummary(key, summary, { input });
+        if (!fastOnly) retireSession(key);
+        log(`[memory] 空闲压缩 ${key}：输入 ${input} token，摘要 ${summary ? summary.length + ' 字' : '失败（只退役）'}，会话已退役`);
+      }
+    } catch (error) {
+      log('[memory] 压缩任务异常：' + (error?.message ?? error));
+    }
+  }
+
   async function ensureSession(key) {
     const epoch = sessionEpoch;
     const policy = sessionPolicy(key);
@@ -9133,9 +9306,7 @@ async function main() {
     const fb = fallback && typeof fallback === 'object' ? fallback : {};
     for (const name of WAKE_TRIGGER_KEYS) {
       const value = Object.prototype.hasOwnProperty.call(src, name) ? src[name] : fb[name];
-      if (value === undefined) continue;
-      // 关键词在写入与加载两侧都过滤旧别名，旧 social-v2.json 升级后无需人工清理。
-      out[name] = name === 'keywords' ? stripLegacyWakeKeywords(value) : value;
+      if (value !== undefined) out[name] = value;
     }
     return out;
   }
@@ -9159,7 +9330,7 @@ async function main() {
         atMention: w.recommendedAtMention !== false,
         nameMention: w.recommendedNameMention !== false,
         speakerIds: [],
-        keywords: stripLegacyWakeKeywords(w.recommendedKeywords),
+        keywords: Array.isArray(w.recommendedKeywords) ? w.recommendedKeywords.map(String) : [],
         question: w.recommendedQuestion !== false,
         poke: w.recommendedPoke !== false,
         anyMessage: defaultMode === 'active',
@@ -9297,8 +9468,6 @@ async function main() {
         lastActionAt: 0,
         agentToken: crypto.randomBytes(16).toString('hex'),
         bootstrapSent: false,
-        // 只记录计入自主唤醒限频的时间点（replyCheck/timeout/proactiveCheck/bootstrap）；
-        // 用户直接触发的唤醒（@/私聊/提问/拍一拍/点名/关键词/控制台手动）不受限，也不写这里。
         wakeTimes: [],
         sendTimes: [],
         stickerCollectTimes: [],
@@ -9316,8 +9485,7 @@ async function main() {
         modelSeenSeqs: new Set(),
         activeTopics: [],
         pendingThoughts: [],
-        memberImpressions: {},
-        affinity: null
+        memberImpressions: {}
       };
       rememberAgentToken(key, st.agentToken);
       socialV2.conversations.set(key, st);
@@ -9369,7 +9537,6 @@ async function main() {
             lastActionAt: Number(val.lastActionAt) || 0,
             agentToken,
             bootstrapSent: !!val.bootstrapSent,
-            // 其余自主唤醒的时间戳；用户直接唤醒不参与限频，也不写在这里。
             wakeTimes: Array.isArray(val.wakeTimes) ? val.wakeTimes : [],
             sendTimes: Array.isArray(val.sendTimes) ? val.sendTimes : [],
             stickerCollectTimes: Array.isArray(val.stickerCollectTimes) ? val.stickerCollectTimes : [],
@@ -9378,6 +9545,8 @@ async function main() {
             replyCheckTimer: null,
             proactiveTimer: null,
             lastIncomingAt: Number(val.lastIncomingAt) || 0,
+            affection: Number.isFinite(Number(val.affection)) ? Number(val.affection) : undefined,
+            affectionUpdatedAt: Number(val.affectionUpdatedAt) || 0,
             preSleepWaitSatisfiedAt: Number(val.preSleepWaitSatisfiedAt) || 0,
             preSleepWaitObservedAt: Number(val.preSleepWaitObservedAt) || 0,
             preSleepWaitAccumMs: Number(val.preSleepWaitAccumMs) || 0,
@@ -9387,9 +9556,6 @@ async function main() {
             modelSeenSeqs: new Set(),
             activeTopics: Array.isArray(val.activeTopics) ? val.activeTopics : [],
             pendingThoughts: Array.isArray(val.pendingThoughts) ? val.pendingThoughts : [],
-            // 好感度 0~100；null = 还没设定过，用配置里的默认值
-            affinity: (val.affinity === null || val.affinity === undefined || val.affinity === '') ? null
-              : (Number.isFinite(Number(val.affinity)) ? Math.max(0, Math.min(100, Math.round(Number(val.affinity)))) : null),
             memberImpressions: (() => {
               const rawImp = (val.memberImpressions && typeof val.memberImpressions === 'object') ? val.memberImpressions : {};
               const clean = {};
@@ -9453,6 +9619,80 @@ async function main() {
     }
   }
 
+  // ── 定时提醒 ────────────────────────────────────────────────────────────
+  // AI 要「六点提醒我买冰块」时用：到点由桥接直接发一条消息，不依赖下一次唤醒。
+  // 存 state/reminders.json，重启后恢复；过期超过 5 分钟的丢弃，刚过期的立刻补发。
+  const reminders = new Map(); // id -> { id, key, at, text, createdAt }
+  let reminderSeq = 0;
+
+  function loadReminders() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(REMINDER_FILE, 'utf8'));
+      const list = Array.isArray(raw?.items) ? raw.items : [];
+      for (const item of list) {
+        if (!item || !item.id || !item.key || !Number.isFinite(Number(item.at))) continue;
+        reminders.set(String(item.id), {
+          id: String(item.id),
+          key: String(item.key),
+          at: Number(item.at),
+          text: String(item.text ?? ''),
+          createdAt: Number(item.createdAt) || Date.now()
+        });
+      }
+      if (reminders.size) log(`已恢复 ${reminders.size} 条定时提醒`);
+    } catch {}
+  }
+
+  function saveReminders() {
+    try {
+      fs.mkdirSync(STATE_DIR, { recursive: true });
+      const items = [...reminders.values()].sort((a, b) => a.at - b.at);
+      fs.writeFileSync(REMINDER_FILE, JSON.stringify({ items }, null, 2), 'utf8');
+    } catch (error) {
+      log('保存提醒失败:', error?.message ?? error);
+    }
+  }
+
+  function reminderId() {
+    reminderSeq += 1;
+    return `${Date.now().toString(36)}-${reminderSeq}`;
+  }
+
+  function scheduleReminder(item) {
+    const delay = Math.max(0, Number(item.at) - Date.now());
+    if (delay > 2147483647) return; // 超过 24.8 天先不挂表，重启时重算
+    const timer = setTimeout(async () => {
+      reminders.delete(item.id);
+      saveReminders();
+      try {
+        await sendToQQ(item.key, item.text);
+        log(`[remind] 已提醒 ${item.key}：${String(item.text).slice(0, 40)}`);
+        appendActivity(`${item.key} [remind] 定时提醒：${String(item.text).slice(0, 60)}`);
+      } catch (error) {
+        log(`[remind] 发送失败 ${item.key}: ${error?.message ?? error}`);
+      }
+    }, delay);
+    try { timer.unref?.() } catch {}
+  }
+
+  function addReminder({ key, at, text }) {
+    const item = { id: reminderId(), key: String(key), at: Number(at), text: String(text), createdAt: Date.now() };
+    reminders.set(item.id, item);
+    saveReminders();
+    scheduleReminder(item);
+    return item;
+  }
+
+  function restoreReminders() {
+    loadReminders();
+    const now = Date.now();
+    for (const item of [...reminders.values()]) {
+      if (item.at <= now - 5 * 60 * 1000) { reminders.delete(item.id); continue; }
+      scheduleReminder(item.at <= now ? { ...item, at: now } : item);
+    }
+    saveReminders();
+  }
+
   function saveSocialV2State() {
     try {
       const obj = { paused: socialV2.paused, conversations: Object.create(null) };
@@ -9477,9 +9717,9 @@ async function main() {
           lastReadThroughSeq: st.lastReadThroughSeq || 0,
           activeTopics: Array.isArray(st.activeTopics) ? st.activeTopics.slice(-50) : [],
           pendingThoughts: Array.isArray(st.pendingThoughts) ? st.pendingThoughts.slice(-50) : [],
-          affinity: (st.affinity === null || st.affinity === undefined || st.affinity === '') ? null
-            : (Number.isFinite(Number(st.affinity)) ? Math.max(0, Math.min(100, Math.round(Number(st.affinity)))) : null),
           memberImpressions: st.memberImpressions && typeof st.memberImpressions === 'object' ? st.memberImpressions : {},
+          affection: Number.isFinite(Number(st.affection)) ? Number(st.affection) : undefined,
+          affectionUpdatedAt: Number(st.affectionUpdatedAt) || undefined,
           seenForwardIds: Array.from(seenForwardIds.get(key) || []).slice(-1000)
         };
       }
@@ -9689,12 +9929,34 @@ async function main() {
     if (topics.length) {
       lines.push('【进行中的话题】');
       for (const t of topics.slice(-10)) {
+        const REMIND_RE = /提醒|到点|叫我|喊我|别忘/;
+        if (REMIND_RE.test(String(t.text || ''))) {
+          const surfaced = Number(t.surfaceCount) || 0;
+          if (surfaced >= 2) continue;
+          const lastAt = Number(t.lastSurfacedAt) || 0;
+          if (lastAt && Date.now() - lastAt < 60 * 60 * 1000) continue;
+          t.surfaceCount = surfaced + 1;
+          t.lastSurfacedAt = Date.now();
+        }
         const ago = t.lastMentionAt ? Math.round((Date.now() - t.lastMentionAt) / 60000) : 0;
         const stale = t.lastMentionAt && Date.now() - Number(t.lastMentionAt) > 2 * 60 * 60 * 1000 ? '（已搁置）' : '';
         lines.push(`- ${t.text}${stale}（${ago > 0 ? ago + '分钟前' : '刚刚'}）${t.pendingQuestion ? `；待追问：${t.pendingQuestion}` : ''}`);
       }
     }
-    const thoughts = Array.isArray(st.pendingThoughts) ? st.pendingThoughts.filter((t) => t && t.text && (!t.expiresAt || Date.now() < t.expiresAt)) : [];
+    // 待说的事最多念两次、且两次至少隔 30 分钟
+    const thoughts = [];
+    const THOUGHT_COOLDOWN_MS = 30 * 60 * 1000;
+    for (const tp of Array.isArray(st.pendingThoughts) ? st.pendingThoughts : []) {
+      if (!tp || !tp.text) continue;
+      if (tp.expiresAt && Date.now() >= Number(tp.expiresAt)) continue;
+      const surfaced = Number(tp.surfaceCount) || 0;
+      if (surfaced >= 2) continue;
+      const lastAt = Number(tp.lastSurfacedAt) || 0;
+      if (lastAt && Date.now() - lastAt < THOUGHT_COOLDOWN_MS) continue;
+      tp.surfaceCount = surfaced + 1;
+      tp.lastSurfacedAt = Date.now();
+      thoughts.push(tp);
+    }
     if (thoughts.length) {
       lines.push('【你想说但还没说的】');
       for (const t of thoughts.slice(-10)) {
@@ -9812,12 +10074,13 @@ async function main() {
     return false;
   }
 
-  // 是否"直接针对 AI"的提问/挑战：只看第二人称、指名和追问。
-  // 旧实现把「提到 deepseek/AI/大肥鱼 等词 + 问号」也当成叫它，于是群里聊
-  // “DeepSeek 真强吗”“这个 AI 好用吗”会触发付费唤醒；那些是话题，不是对它的称呼。
-  // @ 和昵称已经由 atMention/nameMention 负责，这里不再按 AI 话题词命中。
+  // 是否"直接针对 AI"的提问/挑战：提到 AI 相关词且带疑问/比较，或对"你"开火，或追问催促
   function isDirectedAtAi(textContent) {
     const lower = String(textContent ?? '').toLowerCase();
+    const aiMention = /deepseek|claude|chatgpt|gpt|大肥鱼|小鲸鱼|鲸鱼|d指导|d老师|d师傅|深度求索|\bds\b|ai|人工智障|机器人|模型/.test(lower);
+    const challenge = /强|弱|行不行|能不能|会不会|是不是|一半|水平|垃圾|废物|白嫖|菜|不如|厉害|赢|输|比.*强|比.*弱/.test(lower);
+    const question = /[?？吗呢吧]|怎么|为什么|哪|谁/.test(lower);
+    if (aiMention && (question || challenge)) return true;
     // "你/您" + 疑问/比较/挑战（放宽，避免漏掉"你有claude一半强吗"这类直接问）
     if (/(你|您).{0,10}(吗|呢|？|\?|怎么|是不是|能不能|行不行|有没有|有|没有|比|不如|强|弱|一半|厉害|垃圾|菜|赢|输)/.test(lower)) return true;
     if (/^(你|您)(是不是|行不行|能不能|会不会|觉得|有|没有)/.test(lower)) return true;
@@ -9992,8 +10255,8 @@ async function main() {
   // 实际的 DSH prompt 投递（不再直接对外暴露，统一走 promptQueues 串行队列）。
   async function deliverPromptNow(key, promptText, opts = {}) {
     if (!isSessionAllowedInCurrentMode(key)) throw new Error(`当前模式不允许会话 ${key}`);
-    // 派发时重新检查排队的唤醒：暂停/关闭时绝不调用模型，
-    // 模式切换后也不让 reserved2 的提示词泄漏进普通聊天。
+    // Recheck queued wakes at dispatch time: no model call while paused/disabled
+    // and no reserved2 prompt leaking into an ordinary chat after a mode switch.
     const wakeBlocked = () => opts.wakeReason && (currentMode !== 'reserved2' || socialV2.paused || cfg.socialV2?.enabled === false);
     const skipWake = () => {
       pendingWakeKeys.delete(key);
@@ -10026,8 +10289,8 @@ async function main() {
     let wakeSnapshot;
     if (opts.wakeReason) {
       if (wakeBlocked()) return skipWake();
-      // 只在会话创建之后再构建：重试可能轮换 token，且离线队列在本次唤醒排队后
-      // 可能又收到了更多消息。
+      // Build only after session creation: retries may rotate the token, and an
+      // offline queue may have received more messages since this wake was queued.
       wakeState = getSocialV2State(key);
       wakeToken = wakeState.agentToken;
       promptText = buildWakePromptV2(key, opts.wakeReason);
@@ -10036,10 +10299,10 @@ async function main() {
         promptText += `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。先处理当前消息；回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
       }
     }
-    let content = [{ type: 'text', text: withSlangContext(promptText) + ROLE_STYLE_ANCHOR }];
+    let content = [{ type: 'text', text: withSlangContext(promptText) }];
     if (Array.isArray(opts.media) && opts.media.length > 0) {
       const imageParts = await resolveMediaList(opts.media);
-      content = [{ type: 'text', text: withSlangContext(promptText) + ROLE_STYLE_ANCHOR }, ...imageParts];
+      content = [{ type: 'text', text: withSlangContext(promptText) }, ...imageParts];
     }
     // 媒体解析成功后再标记退场，避免解析异常时残留退场标记。
     if (!isCurrentSession(key, sessionId)) throw new Error('投递前会话已重置或权限已变化');
@@ -10055,14 +10318,14 @@ async function main() {
       if (opts.farewell) social.exitingSessions.delete(sessionId);
       const errText = `${accepted.result.error.code}: ${accepted.result.error.message}`;
       const safeErrText = shouldAuditKey(key) && SENSITIVE_RE.test(errText) ? '（含敏感信息，已隐藏）' : errText;
-      if (!opts.silent) await sendToQQ(key, softErrorLine());
+      if (!opts.silent) { const soft = softErrorFor(key); if (soft) await sendToQQ(key, soft); }
       return { ok: false, error: safeErrText };
     }
     if (wakeSnapshot && isCurrentSession(key, sessionId)
         && socialV2.conversations.get(canonicalV2Key(key)) === wakeState
         && wakeState.agentToken === wakeToken) {
-      // 被接受只授予可见性，绝不等于确认已读。新到达的消息与
-      // 被拒绝/过期的投递，都不能被旧游标清掉。
+      // Acceptance grants visibility, never acknowledgement. New arrivals and
+      // rejected/stale deliveries must not be cleared by an old cursor.
       noteModelMessagesV2(wakeState, [...wakeSnapshot.messages, ...wakeSnapshot.recent]);
     }
     if (accepted.result.value.command?.text && !opts.silent && currentMode !== 'reserved2') {
@@ -10331,8 +10594,7 @@ async function main() {
       // 代价只是多几次 stat，比"热注入路径上一直发旧人格"划算得多。
       const cacheKey = `${safeName}:${stateStat.mtimeMs}:${stateStat.size}:${roleStat.mtimeMs}:${roleStat.size}`;
       if (roleHintCache.key === cacheKey) return roleHintCache.raw;
-      // 行尾规范化：同 readRoleContent——混合行尾会让小节标题失认、标记静默失效。
-      const raw = fs.readFileSync(roleFile, 'utf8').replace(/\r\n?/g, '\n');
+      const raw = fs.readFileSync(roleFile, 'utf8');
       roleHintCache = { key: cacheKey, raw };
       return raw;
     } catch {
@@ -10543,43 +10805,6 @@ async function main() {
     }
   }
 
-  // 机器人「被叫名字」时该认哪个称呼：群里用群名片/群昵称，私聊用登录昵称。
-  // 不能直接拿登录昵称：这个 QQ 号的登录名可能正是「大肥鱼」这类指向 DeepSeek 模型
-  // 本身的外号（见 LEGACY_SELF_ALIAS_KEYWORDS）。群友说「大肥鱼」是在聊模型，不是在
-  // 叫机器人；旧实现把它当 nameMention，于是每条带「大肥鱼」的消息都会触发一次唤醒
-  // ——也就是给 agent 发那条唤醒提示语。群内的真名（如群名片「小灰」）仍然算数。
-  const selfCallNameCache = new Map(); // groupId -> { name, ts }
-  const SELF_CALL_NAME_TTL_MS = 10 * 60 * 1000;
-  function isLegacySelfAliasName(name) {
-    const n = String(name ?? '').trim().toLowerCase();
-    return Boolean(n) && LEGACY_SELF_ALIAS_KEYWORDS.has(n);
-  }
-  /** 裸称呼（不带 @）能叫到机器人的名字，全部小写；群内以群名片为准。 */
-  function selfCallNames(kind, groupId) {
-    const names = [];
-    if (kind === 'group' && groupId !== undefined && groupId !== null) {
-      const cached = selfCallNameCache.get(String(groupId));
-      if (cached?.name) names.push(cached.name);
-    }
-    if (selfDisplayName && !isLegacySelfAliasName(selfDisplayName)) names.push(selfDisplayName);
-    return [...new Set(names.map((name) => String(name).trim().toLowerCase()).filter(Boolean))];
-  }
-  /** 首次在某群处理消息时取一次机器人自己的群名片（缓存 10 分钟；失败留空，不影响消息处理）。 */
-  async function refreshSelfCallName(kind, groupId) {
-    if (kind !== 'group' || groupId === undefined || groupId === null || !selfUserId) return;
-    const gid = String(groupId);
-    const cached = selfCallNameCache.get(gid);
-    if (cached && Date.now() - cached.ts < SELF_CALL_NAME_TTL_MS) return;
-    let name = '';
-    try { name = String(await resolveGroupMemberName(gid, selfUserId) ?? '').trim(); } catch {}
-    selfCallNameCache.set(gid, { name, ts: Date.now() });
-    if (selfCallNameCache.size > 200) {
-      for (const [gidKey, value] of selfCallNameCache) {
-        if (Date.now() - value.ts > SELF_CALL_NAME_TTL_MS) selfCallNameCache.delete(gidKey);
-      }
-    }
-  }
-
   // QQ 引用/回复解析缓存：messageId -> { sender, text, ts }，避免每条引用都调一次 OneBot API。
   const replyInfoCache = new Map(); // `kind:convId:messageId` -> { info, ts }
   const REPLY_INFO_TTL_MS = 10 * 60 * 1000;
@@ -10714,9 +10939,17 @@ async function main() {
 
   // ── 二代仿真模式（reserved2）唤醒调度 ──────────────────────────────────
   const biliBriefQueued = new Set();
+  const biliGroupLast = new Map(); // 群聊里同一群 5 分钟最多预取一次
   function queueBiliBriefFollowUp(key, msg) {
     try {
-      // 群聊和私聊都处理（原来只允许私聊，导致群里发链接完全没反应）
+      const isGroup = String(key).startsWith('group:');
+      if (!isGroup && !String(key).startsWith('private:')) return;
+      if (isGroup) {
+        const nowTs = Date.now();
+        if (nowTs - (biliGroupLast.get(key) || 0) < 5 * 60 * 1000) return;
+        biliGroupLast.set(key, nowTs);
+        if (biliGroupLast.size > 200) biliGroupLast.clear();
+      }
       if (!msg || msg.isSelf) return;
       const text = String(msg.text ?? '');
       if (!/BV[0-9A-Za-z]{10}|b23\.tv|bili2233\.cn/i.test(text)) return;
@@ -10730,7 +10963,7 @@ async function main() {
           if (!brief || !brief.text) return;
           const st = getSocialV2State(key);
           const seq = (st.lastUnreadSeq || 0) + 1;
-          const materialText = `【B站视频资料（系统已抓取，不是对方新说的话）】\n\n${brief.text}\n\n（用你自己的口吻讲清楚：只回 1 条，不超过 80 字；说清它讲了什么 + 你自己的感觉就够了，不要分条、不要复述标题、不要报告腔；如果刚才已经说过看不了，就自然补一句“我又看了看…”，不要提系统/素材/预取。）`;
+          const materialText = `【B站视频资料（系统已抓取，不是对方新说的话）】\n\n${brief.text}\n\n（用你自己的口吻把这个视频讲清楚：分 3~5 条发，总共 150~300 字。要写到：① 这个视频到底在讲什么、结论是什么；② 2~3 个具体的信息点（情节/数据/观点/画面），能让人不看视频也知道内容；③ 你自己的一句评价或感觉。不要复述标题、不要用“第一点第二点”这种报告腔，不要提系统/素材/预取；如果刚才已经说过看不了，就自然补一句“我又看了看…”。）`;
           const note = {
             seq,
             messageId: null,
@@ -10790,7 +11023,7 @@ async function main() {
     // 与「部分表情 20 秒超时」的根因）；丢了 summary，模型只看到「[图片1]」而不是「[表情:给你糖吃]」；
     // kind 被拍平还会让 mface（市场表情）被当成普通图片。
     const safeMedia = Array.isArray(media) ? media.map((m) => {
-      const kind = (m?.kind === 'face' || m?.kind === 'sticker' || m?.kind === 'video' || m?.kind === 'record') ? m.kind : 'image';
+      const kind = (m?.kind === 'face' || m?.kind === 'sticker' || m?.kind === 'video') ? m.kind : 'image';
       const item = { kind };
       if (m?.file) item.file = String(m.file);
       if (m?.url) item.url = String(m.url);
@@ -10798,6 +11031,7 @@ async function main() {
       if (m?.emojiId) item.emojiId = String(m.emojiId);
       if (m?.summary) item.summary = sanitizeMediaSummary(m.summary);
       if (m?.subType) item.subType = String(m.subType);
+      if (m?.duration != null) item.duration = Number(m.duration);
       return item;
     }).filter((m) => (m.kind === 'face' ? !!m.faceId : !!(m.file || m.url || m.emojiId))) : [];
     const safeForwardIds = (Array.isArray(forwardIds) ? forwardIds : []).map(sanitizeForwardId).filter(Boolean);
@@ -10850,8 +11084,35 @@ async function main() {
       const participantHit = Array.isArray(t.participants) && t.participants.some((p) => p && lowerPlain.includes(String(p)));
       if (topicHit || participantHit) t.lastMentionAt = Date.now();
     }
+    try {
+      memoryChain.archive({ key, id: msg.messageId, t: msg.time, sender, isSelf: false, text: plainContent ?? textContent });
+    } catch (error) { log('[memory] 归档失败 ' + (error?.message ?? error)); }
     saveSocialV2State();
     queueBiliBriefFollowUp(key, msg);
+    // 好感度：群聊里按互动质量涨落（私聊固定拉满、不参与）；冒犯扣分、刷屏扣分
+    try {
+      const plain = String(plainContent ?? '');
+      let delta = 0;
+      let why = '';
+      const named = /@|小鲸鱼|羽毛笔|D老师|d老师/.test(plain);
+      const hostile = /(滚开|滚蛋|滚|闭嘴|别烦|烦死|讨厌你|傻逼|蠢货|去死|别说话|废物|恶心)/;
+      const spamMark = `${key}|${sender}`;
+      const nowTs = Date.now();
+      if (!socialV2.affectionSpamAt) socialV2.affectionSpamAt = new Map();
+      if (named && hostile.test(plain)) {
+        delta = -1.0; why = '被冒犯';
+      } else if (named) {
+        const hits = (socialV2.affectionSpamAt.get(spamMark) || []).filter((x) => nowTs - x < 120000);
+        hits.push(nowTs);
+        socialV2.affectionSpamAt.set(spamMark, hits);
+        if (hits.length >= 5 && nowTs - (socialV2.affectionSpamLastPenalty || 0) > 300000) {
+          socialV2.affectionSpamLastPenalty = nowTs;
+          delta = -0.5; why = '刷屏骚扰';
+        } else { delta = 0.3; why = '被点名'; }
+      } else if (quoteTargetIsSelf) { delta = 0.4; why = '回复了她'; }
+      else if (!isOwner) { delta = 0.02; why = '群聊在场'; }
+      if (delta !== 0) bumpAffectionV2(key, delta, why);
+    } catch (e) { log('[affection] hook error ' + (e?.message ?? e)); }
   }
 
   // 二代拍一拍事件写入最近/未读消息流，让 AI 能看到“谁拍了拍谁/拍了拍我”。
@@ -11024,25 +11285,25 @@ async function main() {
     return text;
   }
 
-  function evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf, selfNames = []) {
+  function evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf) {
     if (kind === 'private') return 'private';
     const tr = st.wakeConfig?.triggers ?? {};
+    if (tr.anyMessage) return 'anyMessage';
     if (tr.atMention) {
       const atSelf = Array.isArray(event?.message) && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === String(event?.self_id ?? ''));
       if (atSelf || quoteTargetIsSelf) return 'atMention';
     }
-    if (tr.nameMention) {
+    // 这条消息 @ 的是别人（不是她）时，后面所有“泛触发”都不该生效：她在旁边听着就行
+    const atSegs = Array.isArray(event?.message) ? event.message.filter((seg) => seg?.type === 'at') : [];
+    const atMe = atSegs.some((seg) => String(seg.data?.qq) === String(event?.self_id ?? ''));
+    const atOther = atSegs.some((seg) => String(seg.data?.qq) !== String(event?.self_id ?? ''));
+    if (tr.nameMention && selfNickname) {
       // 用 plainContent（当前消息自己的文字）：textContent 含 `[引用 某人：原文]`，
       // 引用一条恰好提到机器人昵称的旧消息不该算「叫了名字」（那是被动触发的付费回合）。
-      // 只认机器人真正的称呼（selfNames；群内是群名片）。旧 DeepSeek 别名不算名字，
-      // 否则群里每句「大肥鱼」都会唤醒 agent（见 selfCallNames）。
-      const names = selfNames.length ? selfNames
-        : (selfDisplayName && !isLegacySelfAliasName(selfDisplayName) ? [String(selfDisplayName).toLowerCase()] : []);
       const lower = String(plainContent ?? '').toLowerCase();
-      for (const name of names) {
-        if (lower.includes('@' + name) || lower.includes(name)) return 'nameMention';
-      }
+      if (lower.includes('@' + selfNickname.toLowerCase()) || lower.includes(selfNickname.toLowerCase())) return 'nameMention';
     }
+    if (atOther && !atMe) return null;
     if (Array.isArray(tr.keywords) && tr.keywords.length) {
       const lower = String(plainContent ?? '').toLowerCase();
       for (const kw of tr.keywords) {
@@ -11064,16 +11325,20 @@ async function main() {
         return `speaker:${senderLabel}`;
       }
     }
-    // 广谱触发放在具体触发之后：active 模式（anyMessage）下被 @ 仍然记成
-    // atMention，而不是 anyMessage —— 这样「有人直接找你」不会和「随便接一句」
-    // 共用同一个低优先级限频预算。
-    if (tr.anyMessage) return 'anyMessage';
-    if (Number(tr.probability) > 0 && Math.random() < Number(tr.probability)) return 'probability';
+    if (Number(tr.probability) > 0 && Math.random() < Number(tr.probability)) {
+      // 概率唤醒降噪：15 分钟内刚说过话就不再被概率叫醒；且必须有在跟进的话题/待说的事
+      const lastAi = Number(st.lastAiReplyAt || 0);
+      const recentlySpoke = lastAi > 0 && Date.now() - lastAi < 15 * 60 * 1000;
+      const liveTopic = (st.activeTopics || []).some((tp) => tp && tp.text && Date.now() - Number(tp.lastMentionAt || 0) < 3 * 60 * 60 * 1000);
+      const pendingThought = Array.isArray(st.pendingThoughts) && st.pendingThoughts.length > 0;
+      if (!recentlySpoke && (liveTopic || pendingThought)) return 'probability';
+      return null;
+    }
     return null;
   }
 
-  // 只有真正交给模型看过的消息才授权基于游标的确认。
-  // 这份回执只留在内存里：重启后模型必须重新拉取未读。
+  // Only messages actually offered to the model authorize cursor-based acknowledgement.
+  // Keep this receipt in memory: after a restart the model must fetch unread again.
   function readThroughSeqV2(st, additional = []) {
     const seen = new Set(st.modelSeenSeqs || []);
     for (const msg of additional) if (Number.isSafeInteger(msg?.seq) && msg.seq > 0) seen.add(msg.seq);
@@ -11081,16 +11346,17 @@ async function main() {
     const lowestBuffered = seqs.length ? Math.min(...seqs) : Infinity;
     const lastUnread = Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0;
     let through = Number.isSafeInteger(st.lastReadThroughSeq) ? st.lastReadThroughSeq : 0;
-    // 只有在该 seq 交给过模型、或缓冲区已完全不再持有它时（被 unreadLimit 淘汰，
-    // 因此永远不可能再展示）才允许推进到它。把跳过范围限定在真实缓冲区内，
-    // 才能保证永远不会跨过一条仍待处理的消息。
+    // A seq may be reached only when it was offered to the model, or when the buffer
+    // no longer holds it at all (evicted by unreadLimit, so it can never be displayed
+    // again). Scoping the skip to the real buffer range is what keeps this from ever
+    // stepping over a still-pending message.
     const reachable = (seq) => seen.has(seq) || (seq < lowestBuffered && seq <= lastUnread);
     while (through < lastUnread && reachable(through + 1)) through += 1;
     return through;
   }
 
   function noteModelMessagesV2(st, messages) {
-    // 回执以真实未读缓冲区为界；历史消息与自己的消息不需要回执。
+    // Bound receipts by the actual unread buffer; historical/self messages need no receipt.
     const unread = new Set(st.unread.map((m) => m.seq));
     st.modelSeenSeqs = new Set([...st.modelSeenSeqs || []].filter((seq) => unread.has(seq)));
     for (const msg of messages) {
@@ -11104,6 +11370,12 @@ async function main() {
     const seq = body.throughSeq;
     const max = isAgent ? readThroughSeqV2(st) : st.lastUnreadSeq;
     if (!Number.isSafeInteger(seq) || seq < 0 || seq > max || seq > st.lastUnreadSeq) {
+      // agent 传坏游标时不要抛错让它反复重试：退回“已展示水位”，只标到它真正看过的位置
+      if (isAgent) {
+        const fallback = readThroughSeqV2(st);
+        if (Number.isSafeInteger(fallback) && fallback >= 0) return fallback;
+        return null;
+      }
       const error = new Error('throughSeq 必须是不超过已展示连续消息水位的非负安全整数；请先读取未读消息并使用返回的 readThroughSeq');
       error.statusCode = 400;
       throw error;
@@ -11114,7 +11386,7 @@ async function main() {
   function acknowledgeMessagesV2(st, throughSeq) {
     const before = st.unread.length;
     if (throughSeq === null) {
-      // 兼容控制台操作与旧 preset；新的 agent 会传游标。
+      // Compatibility for console actions and old presets; new agents pass a cursor.
       st.unread = [];
       st.lastReadThroughSeq = st.lastUnreadSeq;
     } else {
@@ -11206,56 +11478,6 @@ async function main() {
     return `${lines.join('\n')}\n\n`;
   }
 
-  // ── 好感度（0~100，按会话） ──────────────────────────────────────────────
-  // 存在 social-v2.json 的会话状态里。只影响语气/距离/主动性；阶段文案与角色卡
-  // 「九、关系阶段」严格对应，改一边要同步改另一边。
-  const AFFINITY_STAGES = [
-    { min: 0, max: 24, name: '陌生', hint: '客气、疏离，句子很短；对方问什么答什么，答完就停，不主动搭话。' },
-    { min: 25, max: 49, name: '熟悉', hint: '会接话、偶尔反问一句；记得对方说过的事，但不主动提起；被叫到才说话。' },
-    { min: 50, max: 74, name: '信赖', hint: '会说自己的事——父亲、过去、害怕的东西；会主动求助；对别人仍然收着。' },
-    { min: 75, max: 100, name: '依赖', hint: '会主动靠近，把判断权交出去；对方不在时会等，被留在原地会不安，但不太会说出口。' }
-  ];
-
-  function affinityDefault() {
-    const n = Number(cfg.socialV2?.affinity?.default);
-    return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 30;
-  }
-
-  function affinityStageOf(score) {
-    const v = Math.max(0, Math.min(100, Math.round(Number(score))));
-    return AFFINITY_STAGES.find((s) => v <= s.max) ?? AFFINITY_STAGES[AFFINITY_STAGES.length - 1];
-  }
-
-  function affinityOf(st) {
-    const raw = st?.affinity;
-    if (raw === null || raw === undefined || raw === '') return affinityDefault();
-    const v = Number(raw);
-    return Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : affinityDefault();
-  }
-
-  function setAffinityV2(key, score) {
-    const st = getSocialV2State(key);
-    st.affinity = Math.max(0, Math.min(100, Math.round(Number(score))));
-    saveSocialV2State();
-    return affinityOf(st);
-  }
-
-  // 真实互动才涨：被 @ / 被回复 / 被点名 / 拍一拍。每次 +1，封顶 100。
-  function bumpAffinityOnDirectWake(key, reason) {
-    if (!/^(atMention|reply|nameMention|poke)/.test(String(reason ?? ''))) return;
-    const st = getSocialV2State(key);
-    const cur = affinityOf(st);
-    if (cur >= 100) return;
-    st.affinity = Math.min(100, cur + 1);
-    saveSocialV2State();
-  }
-
-  function affinityLineFor(st) {
-    const v = affinityOf(st);
-    const stage = affinityStageOf(v);
-    return `【好感度】${v}/100（${stage.name}）——${stage.hint}聊天里不要提分数，也不要提"阶段"两个字，只是自然而然地亲近或疏远。\n\n`;
-  }
-
   function buildWakeSnapshotV2(key) {
     const context = cfg.socialV2?.context ?? {};
     if (context.inlineWakeMessages === false || (!v2ToolEnabled('getUnread') && !v2ToolEnabled('getRecent'))) return null;
@@ -11297,7 +11519,7 @@ async function main() {
       return false;
     };
     if (v2ToolEnabled('getUnread')) {
-      // 最早未读优先：预算截断绝不能静默确认掉没展示过的消息。
+      // Oldest unread first: a budget cutoff must not silently acknowledge unseen messages.
       for (const msg of st.unread.slice(0, maxUnread)) if (!tryAdd('messages', msg)) break;
     }
     if (v2ToolEnabled('getRecent') && maxRecent > 0) {
@@ -11335,11 +11557,64 @@ async function main() {
     return `【你的身份】你在 QQ 上的昵称是${label}${idText}。${callBits}；群名片可能与昵称不同，at/引用段里带${id ? ` ${id} ` : '你的 QQ 号'}就是在叫你。\n\n`;
   }
 
-  // 每轮唤醒提示词的最后一段：把角色卡的说话方式压在模型最近的位置，
-  // 否则 5k 字的角色卡夹在几万 token 的历史中间，模型会退回自己的默认文风。
-  const ROLE_STYLE_ANCHOR = "\n\n【说话方式·硬约束｜角色卡优先于任何通用设定，也不跟着群友的语感走】\n- 你的语感只来自角色卡：不要模仿群里其他人的说话方式，尤其别学另一个机器人的机灵、损人、抢话；\n- 中文短句，一条消息只说一件事，多数不超过 20 字；语速慢，停顿用「……」；\n- 语气词少量点缀（三四句一次）：唔、欸、呢、哦、吧；不每句带、不连用同一个；\n- 平铺直叙占多数：不玩梗、不用网络流行语、不抖机灵、不反问挑衅、不解释不说教；\n- 拒绝也要软：先说「唔……」，再说「不想」或把话题转开；不要用「不是/没有/别」开头把人顶回去；\n- 不用 emoji、不用 Markdown、不用括号旁白；不自称 AI；称呼用对方名字或「博士」，不叫「宝宝」。\n";
+  // ── 好感度（0~100）：陌生 0 / 认识 15 / 熟悉 30 / 亲近 45 / 信任 60 / 依赖 75 / 依恋 90 / 唯一 100 ──
+  const AFFECTION_STAGES = [
+    { min: 75, name: '依赖', hint: '主动靠近、会把判断权交出去；他不在会等，被留在原地会不安但不说出口' },
+    { min: 50, name: '信赖', hint: '会说自己的事（父亲、过去、害怕的），会求助；对别人仍然收着' },
+    { min: 25, name: '熟悉', hint: '会接话、偶尔反问；记得对方说过的事，但不会主动提起' },
+    { min: 0, name: '陌生', hint: '客气、疏离、句子很短；不主动、不解释、不寒暄' }
+  ];
+  function affectionDefaultV2(key, st) {
+    // 私聊默认拉满（100），且不参与涨落；群聊：有历史从依赖 75 起步，新群从陌生 0 起步。
+    if (String(key).startsWith('private:')) return 100;
+    const hasHistory = !!(st && ((Array.isArray(st.recentMessages) && st.recentMessages.length > 0) || st.lastIncomingAt));
+    return hasHistory ? 75 : 0;
+  }
+  function affectionOfV2(st, key) {
+    let v = Number(st?.affection);
+    if (!Number.isFinite(v)) { v = affectionDefaultV2(key || '', st); st.affection = v; }
+    return Math.max(0, Math.min(100, v));
+  }
+  function affectionStageV2(value) {
+    const v = Math.max(0, Math.min(100, Number(value) || 0));
+    return AFFECTION_STAGES.find((s) => v >= s.min) || AFFECTION_STAGES[AFFECTION_STAGES.length - 1];
+  }
+  function bumpAffectionV2(key, delta, reason = '') {
+    // 私聊固定拉满，不参与任何涨落
+    if (String(key).startsWith('private:')) return;
+    const st = getSocialV2State(key);
+    const before = affectionOfV2(st, key);
+    const after = Math.max(0, Math.min(100, before + Number(delta || 0)));
+    if (after === before) return;
+    log("[affection] " + key + " " + before.toFixed(1) + " -> " + after.toFixed(1) + " (" + (reason || "interaction") + ")");
+    st.affection = Math.round(after * 100) / 100;
+    st.affectionUpdatedAt = Date.now();
+    const bStage = affectionStageV2(before).name;
+    const aStage = affectionStageV2(after).name;
+    if (bStage !== aStage) log(`[affection] ${key} ${before.toFixed(1)} -> ${after.toFixed(1)}（${bStage} -> ${aStage}）${reason ? ' ' + reason : ''}`);
+    saveSocialV2State();
+  }
+  function affectionLineV2(key, st) {
+    const v = affectionOfV2(st, key);
+    const stage = affectionStageV2(v);
+    return `【好感度】${v.toFixed(0)}/100（阶段：${stage.name}）—— 你现在的语气、距离感和主动程度要落在这个阶段：${stage.hint}。好感度会随聊天自然涨落，不要报数字、不要提"好感度"。\n\n`;
+  }
 
-  function buildWakePromptV2Base(key, reason) {
+  // 快速通道刚回过的内容，交接给 agent：避免切换形态后重复回答同一话题
+  function buildFastHandoffV2(st) {
+    try {
+      const recent = (st.recentMessages || [])
+        .filter((m) => m && m.isSelf && Date.now() - Number(m.time || 0) < 30 * 60 * 1000)
+        .slice(-5);
+      if (!recent.length) return '';
+      const lines = recent.map((m) => '- ' + String(m.plain || m.text || '').slice(0, 80)).join('\n');
+      return '【刚才已经说过】你最近已经回过这些内容（可能来自快速通道或完整形态）：\n' + lines + '\n\n如果对方没有新的追问，不要重复这些话题或答案。\n\n';
+    } catch {
+      return '';
+    }
+  }
+
+  function buildWakePromptV2(key, reason) {
     const roleState = readRoleState();
     const roleLine = roleState.role ? `【当前角色】${roleState.role}（完整角色卡请调用 qq_get_prompt 查看）\n\n` : '';
     const identityLine = selfIdentityTextV2();
@@ -11347,26 +11622,37 @@ async function main() {
     const tokenLine = `【会话令牌】${st.agentToken}（调用二代状态工具时请在参数中带上此令牌）\n\n`;
     const memoryText = formatMemoryV2(st);
     const memoryLine = memoryText ? `${memoryText}\n\n` : '';
-    const affinityLine = affinityLineFor(st);
+    let memoryChainLine = '';
+    try { memoryChainLine = memoryChain.pendingInjection(key, state.sessions[key]); } catch {}
+    let fastSelfLine = '';
+    try {
+      const fastSelf = (st.recentMessages || []).filter((m) => m && m.isSelf && m.viaFast).slice(-5);
+      if (fastSelf.length) {
+        fastSelfLine = '【你刚才在快速通道说过】\n' + fastSelf.map((m) => '- ' + String(m.plain || m.text || '').slice(0, 60)).join('\n') + '\n\n';
+      }
+    } catch {}
+    const convoPolicyLine = '【对话纪律】提到过去/约定/自己做过的事，先 qq_recall 或 qq_get_recent_messages 查证再回答；查不到就说查不到，不要否认自己做过的事。承认不知道只说一次，接着给一个具体下一步。先接住对方的情绪，再讲事实。句子长短交替，别复读上一句的句式，不用“作为AI/我是模型”。每条 1–3 句。\n\n';
+    const recallLine = '【翻旧账】对方说“还记得/上次/之前说过/你忘了吗”，或你自己想不起某个约定、人名、许诺过的事时，先用 qq_recall 查原文库（返回带时间和发言人），再回答；不要硬编，也不要假装记得。查询词用具体名词，不要用“以前”“那个”这种虚词。\n\n';
+    const selfNoteLine = '【关于你自己】聊到你自己的变化、习惯、偏好，或你对某人的感觉变了（“我好像越来越……”）时，可以调用 qq_memory_append(category="selfNote", content="…", token=【会话令牌】) 记一条；最多 40 条，换新会话后第一次醒来才会读到。不用每轮写，也别写重复的；这是你对自己的叙述，不是给别人的备注。\n\n';
     // 注意：黑话表不在这里注入，deliverPromptNow 的 withSlangContext 会统一注入，
     // 避免唤醒 prompt 出现两份黑话表。
     const participationText = formatParticipationV2(st);
     const participationLine = participationText ? `${participationText}\n\n` : '';
-    const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”这类词。\n\n';
+    const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”。禁用「这个我认/这单我接了」这类评分式接单；禁用「作为AI/我是模型/总的来说/总结一下/首先…其次…最后/接下来/如果有需要我可以」这类套话；不解释自己为什么这么说，不做选择题。\n\n';
     const stickerCfg = cfg.socialV2?.sticker ?? {};
-    const stickerLine = stickerCfg.enabled !== false && stickerCfg.includeInPrompt !== false
+    // 表情策略/清单改为按需注入：只有本轮消息确实涉及表情、图片、斗图时才带上。
+    // 之前每轮固定注入 strategy+context（约 20 行），上下文一长就是纯烧 token。
+    const lastInMsgLazy = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
+    const lastInTextLazy = String(lastInMsgLazy?.plain || lastInMsgLazy?.text || '');
+    const stickerInPlay = /表情|斗图|图包|梗图|发图|来张|贴图|emoji|贴脸/i.test(lastInTextLazy) || lastInMsgLazy?.hasMedia === true;
+    const stickerLine = (stickerCfg.enabled !== false && stickerCfg.includeInPrompt !== false && stickerInPlay)
       ? `${buildStickerStrategyHint()}\n${buildStickerContext(stickerEntries, stickerCfg.promptMaxStickers ?? 8)}\n\n`
       : '';
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const proactiveLine = '【积极性】不要习惯性潜水：群里有你能接的话题就主动参与，偶尔插一句别人的话题也很正常；只有确实没话可说、对方已明确结束、或长时间没人说话时才潜水。\n\n';
-    // 歌单：每次拼提示词都重新扫 audio 目录，所以新加的歌会立刻出现在所有会话里。
-    const coverSongs = listCoverSongs();
-    const coverLine = coverSongs.length
-      ? `【能唱的歌】${coverSongs.join('、')}（就这些，没有别的。有人问你会唱什么、让你列歌单，就照这行报给他；要放某首就用 qq_send_voice(voice="sing:歌名")，别改歌名、别现编新的）\n\n`
-      : '';
     const replyTiming = replyTimingV2(st);
-    const replyLine = `【首回复节奏】先处理已有消息，完整的问题及时回答。需要确认对方是否继续补充时，用 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})；从最后来信计时，合批和读提示词的耗时也算，目前还差约 ${Math.ceil(replyTiming.remainingQuietMs / 1000)} 秒静默。已安静够久可直接回，工具也会立即返回并补上思考期间的新消息。只有明确没说完、你确实要等下文时，才用普通 messages 长等待。\n\n`;
-    const preSleepLine = `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${Math.round(preSleepMs / 60000)} 分钟内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。【不要靠猜】：等待返回里的 canSleepNow/hint 就是闸门的判断结果——canSleepNow=true 立刻收尾（mark_read 或 set_wake_config）；false 时按 hint 给出的 timeoutMs 一次等满，别用更短的 timeoutMs 去凑（更短的等待不算观察，只会白等一轮）。\n\n`;
+    const replyLine = `【首回复节奏】先处理已有消息，完整的问题及时回答。要确认对方是否补充时，用 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})；从最后来信计时，目前还差约 ${Math.ceil(replyTiming.remainingQuietMs / 1000)} 秒静默。安静够久可直接回，工具会补上思考期间的新消息。只有明确没说完才用普通 messages 长等待。\n\n`;
+    const preSleepLine = `【沉睡前强制等待】已安静 >30 分钟可跳过观察，直接收尾（mark_read 或 set_wake_config）；否则：除非对方说“不聊了/晚安/下了/拜拜”，每次设潜水前必须调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 观察一次；purpose="reply" 的短静默不算。若 ${Math.round(preSleepMs / 60000)} 分钟内没人说话，返回 preSleepWaitSatisfied=true，可收尾；若有人发新消息，看 newMessages 判断是否参与。【不要靠猜】canSleepNow/hint 就是闸门结果：true 立刻收尾；false 按 hint 的 timeoutMs 一次等满，别用更短的凑。\n\n`;
     const lastMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
     const lastAiMin = st.lastAiReplyAt ? Math.max(0, Math.round((Date.now() - Number(st.lastAiReplyAt)) / 60000)) : null;
     const statusBits = [`未读 ${(st.unread || []).length} 条`];
@@ -11398,11 +11684,14 @@ async function main() {
     const initialPromptLine = initialPromptText ? `${initialPromptText}\n\n` : '';
     // 时间感放在 base 的最末尾：紧接着就是【唤醒】原因与行动指令，位置最显眼。
     const timeSenseLine = buildTimeSenseLine(st);
-    // 人设硬注入：每轮把完整角色卡注入唤醒提示词。不依赖模型自觉调 qq_get_prompt——
-    // 实测它不调；13:39 版本移除注入后，该群当天下午即再次破甲（121k 旧样本压顶）。
+    const affectionLine = affectionLineV2(key, st);
+    // 人设卡每轮注入：角色卡是核心内容，不做摘要、不靠模型自觉去调 qq_get_prompt。
     const personaText = currentRoleHintV2();
     const personaLine = personaText ? `${personaText}\n\n` : '';
-    const base = roleLine + identityLine + tokenLine + affinityLine + initialPromptLine + personaLine + antiAiLine + proactiveLine + coverLine + stickerLine + replyLine + statusLine + wakeLine + memoryLine + participationLine + preSleepLine + timeSenseLine;
+    // 回合纪律：控制 agent 单回合的工具调用与时长
+    const turnDisciplineLine = '【回合纪律】这个回合只处理「当前这批未读」：看完、该回的回完就结束，不要在回合里反复等新消息（qq_wait_for_messages 单次最多 60 秒）；睡觉前才做观察，观察一次就够。每回合最多 5 次工具调用（读消息、发送、等待都算），到 5 次就收尾；陈述句发完直接收尾，不必为等回复再看一眼。回合拖得越久，别人 @ 你时排队越久。\n【省着用】能一次拿到的信息一次拿完（例如读未读时顺手把要回的图片一起取），不要反复单条查；空等/轮询最多 1 次；同一件事不要拆成多个工具调用。\n\n';
+    const fastHandoffLine = buildFastHandoffV2(st);
+    const base = turnDisciplineLine + fastHandoffLine + roleLine + identityLine + tokenLine + initialPromptLine + personaLine + antiAiLine + proactiveLine + stickerLine + replyLine + statusLine + wakeLine + memoryLine + memoryChainLine + fastSelfLine + participationLine + preSleepLine + timeSenseLine + affectionLine + recallLine + selfNoteLine + convoPolicyLine;
     // 唤醒原因里的那条消息本身多旧：`atMention@seq194` 这种形态能反查到原消息。
     const triggeredSeq = wakeReasonSeq(reason);
     const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;
@@ -11426,10 +11715,6 @@ async function main() {
     return `${base}【唤醒】${key}\n原因：${reason}${triggeredLine}\n【行动前】先判断：群里在聊什么？热闹还是冷清？有没有人直接找你？对方说完了吗？你有没有真正想说的？\n如果群聊正热但没人叫你，可以插一句有趣的/相关的，插不上再看情况潜水；不要一上来就划走。\n【引用：只在必要时用】只有你这条消息指向的人或消息并非最新一条别人的消息，或者你连续的几句话中不同消息指代的是不同的消息或人时，才用 qq_reply 或 qq_send_message 的 replyToMessageId 指向具体那条；其他情况不要引用，别让对方猜。\n你可以调用工具查看未读消息、人设、状态，自行决定是否发言；决定潜水前必须按上面的【沉睡前强制等待】先等够观察窗口。`;
   }
 
-  function buildWakePromptV2(key, reason) {
-    return buildWakePromptV2Base(key, reason) + ROLE_STYLE_ANCHOR;
-  }
-
   function buildWakeReminderPromptV2(key) {
     const roleState = readRoleState();
     const roleLine = roleState.role ? `【当前角色】${roleState.role}（完整角色卡请调用 qq_get_prompt 查看）\n\n` : '';
@@ -11437,7 +11722,7 @@ async function main() {
     const st = getSocialV2State(key);
     const tokenLine = `【会话令牌】${st.agentToken}（调用二代状态工具时请在参数中带上此令牌）\n\n`;
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
-    return `${roleLine}${identityLine}${tokenLine}${affinityLineFor(st)}【提醒】你还没有完成回合收尾。请调用 qq_set_wake_config 设置下一次唤醒条件（例如继续潜水多久、@/名字/关键词/提问/概率/指定成员等），或者调用 qq_mark_read 表示你看过且决定不接。这是为了防止你忘记收尾后进入“永眠”。注意：设置潜水前先用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成沉睡前观察；等待期间有人说话时查看 newMessages，判断不需要你参与即可收尾。${ROLE_STYLE_ANCHOR}`;
+    return `${roleLine}${identityLine}${tokenLine}【提醒】你还没有完成回合收尾。请调用 qq_set_wake_config 设置下一次唤醒条件（例如继续潜水多久、@/名字/关键词/提问/概率/指定成员等），或者调用 qq_mark_read 表示你看过且决定不接。这是为了防止你忘记收尾后进入“永眠”。注意：设置潜水前先用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成沉睡前观察；等待期间有人说话时查看 newMessages，判断不需要你参与即可收尾。`;
   }
 
   async function sendWakePromptV2(key, reason) {
@@ -11448,7 +11733,6 @@ async function main() {
       return;
     }
     const st = getSocialV2State(key);
-    const directWake = isDirectWakeReasonV2(reason);
     // 防重入：如果该会话已经有一个 DSH turn 在进行中（AI 正在思考/调用工具），
     // 或已有排队/在途 prompt，则不再投递新的候选唤醒，避免“思维链进行中又塞入一个 question 唤醒”。
     if (isConversationBusyV2(key, st)) {
@@ -11462,67 +11746,54 @@ async function main() {
       log(`[reserved2] 会话繁忙，暂存唤醒原因 ${key}（${reason}@seq${seq}，原因=${busyReasonV2(key, st)}）`);
       return;
     }
-    // 唤醒频率硬限制：只约束「自主唤醒」（回复检查/定时器/主动机会），
-    // 用户直接找上来（@/私聊/提问/拍一拍/点名）永远放行 —— 否则机器人回完一句
-    // 就自己排一次 replyCheck，20 分钟就能把预算吃满，随后真正的问题要等一小时。
-    // 超限的自主唤醒仍延后重试（timeout 不能丢），但 replyCheck 直接跳过：
-    // 它只是补看一眼，新消息会自然重新唤醒，没必要继续占着重试定时器。
+    // 唤醒频率硬限制：超限则**延后重试**，不能直接丢弃。直接 return 的后果：
+    //   · timeout 唤醒时 setupSleepTimerV2 已经清空 sleepTimer，丢弃后这个会话会停在
+    //     「infinite=false、sleepUntil 已过期、没有任何定时器」的静默态，除非重启或
+    //     主动机会兜底（默认 30~90 分钟）才可能恢复；
+    //   · @/提问被丢弃则要等下一条消息才可能再唤醒。
+    // 重试仍然遵守限频（等到窗口腾出位置），只是把「这一枪」补回来。
     const now = Date.now();
-    if (!directWake) {
-      const maxPerMinute = Number(cfg.socialV2?.wake?.maxWakePerMinute) || 0;
-      const maxPerHour = Number(cfg.socialV2?.wake?.maxWakePerHour) || 0;
-      const recentMinute = (st.wakeTimes || []).filter((t) => now - t < 60000).length;
-      const recentHour = (st.wakeTimes || []).filter((t) => now - t < 3600000).length;
-      if ((maxPerMinute > 0 && recentMinute >= maxPerMinute) || (maxPerHour > 0 && recentHour >= maxPerHour)) {
-        if (wakeReasonBaseV2(reason) === 'replyCheck') {
-          log(`[reserved2] 唤醒频率超限，跳过本次回复检查 ${key}（${reason}）；新消息会重新触发唤醒`);
-          return;
-        }
-        let retryAfterMs = 0;
-        if (maxPerMinute > 0 && recentMinute >= maxPerMinute) {
-          const times = (st.wakeTimes || []).filter((t) => now - t < 60000).sort((a, b) => a - b);
-          if (times.length) retryAfterMs = Math.max(retryAfterMs, 60000 - (now - times[0]) + 500);
-        }
-        if (maxPerHour > 0 && recentHour >= maxPerHour) {
-          const times = (st.wakeTimes || []).filter((t) => now - t < 3600000).sort((a, b) => a - b);
-          if (times.length) retryAfterMs = Math.max(retryAfterMs, 3600000 - (now - times[0]) + 500);
-        }
-        // 每次只等一小段（最长 60s）：小时级限频不会一次性睡满一小时而错过中途可用的窗口。
-        const waitMs = Math.min(60000, Math.max(1000, Math.round(retryAfterMs) || 5000));
-        if (!st.rateLimitRetryTimer) {
-          st.rateLimitRetryTimer = setTimeout(() => {
-            st.rateLimitRetryTimer = null;
-            // 消息类原因在重试前再确认一次：等待窗口里消息可能已被别的回合处理掉，
-            // 没必要为一条已经处理过的消息再唤醒一次（定时器类原因与未读无关，不检查）。
-            if (!isTimerWakeReason(reason) && !(Array.isArray(st.unread) && st.unread.length > 0)) {
-              log(`[reserved2] 限频重试前发现未读已清空，跳过 ${key}（${reason}）`);
-              return;
-            }
-            void sendWakePromptV2(key, reason).catch((error) => log(`[reserved2] 限频重试唤醒异常 ${key}:`, error?.message ?? error));
-          }, waitMs);
-          st.rateLimitRetryTimer.unref?.();
-        }
-        log(`[reserved2] 唤醒频率超限，${Math.round(waitMs / 1000)}s 后重试 ${key}（${reason}）`);
-        return;
+    const maxPerMinute = Number(cfg.socialV2?.wake?.maxWakePerMinute) || 0;
+    const maxPerHour = Number(cfg.socialV2?.wake?.maxWakePerHour) || 0;
+    const recentMinute = (st.wakeTimes || []).filter((t) => now - t < 60000).length;
+    const recentHour = (st.wakeTimes || []).filter((t) => now - t < 3600000).length;
+    if ((maxPerMinute > 0 && recentMinute >= maxPerMinute) || (maxPerHour > 0 && recentHour >= maxPerHour)) {
+      let retryAfterMs = 0;
+      if (maxPerMinute > 0 && recentMinute >= maxPerMinute) {
+        const times = (st.wakeTimes || []).filter((t) => now - t < 60000).sort((a, b) => a - b);
+        if (times.length) retryAfterMs = Math.max(retryAfterMs, 60000 - (now - times[0]) + 500);
       }
+      if (maxPerHour > 0 && recentHour >= maxPerHour) {
+        const times = (st.wakeTimes || []).filter((t) => now - t < 3600000).sort((a, b) => a - b);
+        if (times.length) retryAfterMs = Math.max(retryAfterMs, 3600000 - (now - times[0]) + 500);
+      }
+      // 每次只等一小段（最长 60s）：小时级限频不会一次性睡满一小时而错过中途可用的窗口。
+      const waitMs = Math.min(60000, Math.max(1000, Math.round(retryAfterMs) || 5000));
+      if (!st.rateLimitRetryTimer) {
+        st.rateLimitRetryTimer = setTimeout(() => {
+          st.rateLimitRetryTimer = null;
+          // 消息类原因在重试前再确认一次：等待窗口里消息可能已被别的回合处理掉，
+          // 没必要为一条已经处理过的消息再唤醒一次（定时器类原因与未读无关，不检查）。
+          if (!isTimerWakeReason(reason) && !(Array.isArray(st.unread) && st.unread.length > 0)) {
+            log(`[reserved2] 限频重试前发现未读已清空，跳过 ${key}（${reason}）`);
+            return;
+          }
+          void sendWakePromptV2(key, reason).catch((error) => log(`[reserved2] 限频重试唤醒异常 ${key}:`, error?.message ?? error));
+        }, waitMs);
+        st.rateLimitRetryTimer.unref?.();
+      }
+      log(`[reserved2] 唤醒频率超限，${Math.round(waitMs / 1000)}s 后重试 ${key}（${reason}）`);
+      return;
     }
-    // 用户直接唤醒优先：清掉排队中的低优先级自主重试，避免等下又为同一段对话补一枪。
-    if (directWake && st.rateLimitRetryTimer) {
-      clearTimeout(st.rateLimitRetryTimer);
-      st.rateLimitRetryTimer = null;
-      log(`[reserved2] 用户直接唤醒接管，取消排队中的自主唤醒重试 ${key}（${reason}）`);
-    }
-    // 只有真正的新唤醒才重置观察；被跳过/忙碌的候选必须保留当前回合
-    // 已走完的所需等待进度。
+    // Only a real new wake resets observation; skipped/busy candidates must
+    // preserve the current turn's progress through its required wait window.
     st.preSleepWaitSatisfiedAt = 0;
     st.preSleepWaitObservedAt = 0;
     st.preSleepWaitAccumMs = 0;
     cancelReplyCheckV2(key); // 本次唤醒已接管，清理仍在排队的回复检查
     const wakeTime = now;
-    if (!directWake) {
-      st.wakeTimes.push(wakeTime);
-      if (st.wakeTimes.length > 200) st.wakeTimes = st.wakeTimes.slice(-200);
-    }
+    st.wakeTimes.push(wakeTime);
+    if (st.wakeTimes.length > 200) st.wakeTimes = st.wakeTimes.slice(-200);
     // 无论提前唤醒还是超时唤醒，都清理有限潜水定时器与 sleepUntil，避免状态残留/重复唤醒
     const prevSleepUntil = st.wakeConfig.sleepUntil;
     const hadFiniteSleep = !st.wakeConfig.infinite && !!prevSleepUntil && Number.isFinite(Date.parse(prevSleepUntil));
@@ -11535,8 +11806,6 @@ async function main() {
     st.wakeConfig.wakeCount = (st.wakeConfig.wakeCount || 0) + 1;
     st.lastWakeReason = reason;
     saveSocialV2State();
-    // 被 @/被回复/被点名才涨好感度；醒来后先涨再生成提示词，模型这一轮就看到新分数。
-    bumpAffinityOnDirectWake(key, reason);
     const promptText = buildWakePromptV2(key, reason);
     log(`[reserved2] 唤醒 ${key}（${reason}）`);
     const rollbackWakeTime = () => {
@@ -11595,11 +11864,22 @@ async function main() {
     // 已有真实唤醒/有限睡眠/回复检查在排队时不再重复安排，避免 AI 被连环唤醒。
     if (st.pendingWakeTimer || st.sleepTimer || st.replyCheckTimer) return;
     let delay = Math.max(1000, Number(cfg.socialV2?.autoReplyCheckMs) || 30000);
+    {
+      const h = new Date().getHours();
+      if (h >= 1 && h < 8) delay = Math.round(delay * 2);
+    }
     const recent = Array.isArray(st.recentMessages) ? st.recentMessages : [];
     const recentSelf = recent.filter((m) => m && m.isSelf && Date.now() - Number(m.time || 0) < 15000);
     const askedQuestion = recentSelf.some((m) => /[?？吗呢怎么有没有能不能]/.test(String(m.text || m.plain || '')));
     if (askedQuestion) delay = Math.round(delay * 1.5);
     if (recentSelf.length >= 3) delay = Math.round(delay * 1.3);
+    // B2：上一条只是陈述句（不是问句/邀请）时不安排回复检查——对方真回了会有消息唤醒，不必空跑一回合
+    const lastSelfMsg = recentSelf[recentSelf.length - 1] || recent.filter((m) => m && m.isSelf).slice(-1)[0];
+    const lastSelfText = String(lastSelfMsg?.text || lastSelfMsg?.plain || '');
+    if (lastSelfText && !askedQuestion && lastSelfText.length <= 40) {
+      log(`[reserved2] 跳过回复检查 ${key}：上一条是陈述句（${lastSelfText.slice(0, 20)}）`);
+      return;
+    }
     st.replyCheckTimer = setTimeout(() => {
       st.replyCheckTimer = null;
       void sendWakePromptV2(key, 'replyCheck').catch((error) => log(`[reserved2] replyCheck 唤醒异常 ${key}:`, error?.message ?? error));
@@ -11659,27 +11939,10 @@ async function main() {
     proactiveCheck: 20
   };
 
-  // 唤醒原因可能带子类型（如 keyword:小鲸鱼、speaker:昵称），取冒号前的基名。
-  function wakeReasonBaseV2(reason) {
-    return String(reason ?? '').split(':')[0];
-  }
-
+  // 唤醒原因可能带子类型（如 keyword:小鲸鱼、speaker:昵称），取冒号前的基名计算优先级。
   function wakePriorityV2(reason) {
-    return WAKE_PRIORITY[wakeReasonBaseV2(reason)] ?? 0;
-  }
-
-  // 用户直接触发的唤醒：这些是「有人找你」，不是机器人自己想说话。
-  // 它们不参与自主唤醒限频，也不写入 wakeTimes —— 否则回复检查/定时器会先把
-  // 每小时预算吃满，把真正的 @/私聊挤出窗口（生产日志里出现过 20 分钟一直
-  // 「唤醒频率超限」、复杂问题只能等下一个窗口）。限频仍约束 replyCheck /
-  // timeout / proactiveCheck / bootstrap / anyMessage / probability 这类自主
-  // 或广谱唤醒；admin 是控制台手动触发，按用户直接唤醒处理。
-  const DIRECT_WAKE_REASONS = new Set([
-    'private', 'atMention', 'question', 'speaker', 'nameMention', 'keyword', 'poke', 'admin'
-  ]);
-
-  function isDirectWakeReasonV2(reason) {
-    return DIRECT_WAKE_REASONS.has(wakeReasonBaseV2(reason));
+    const base = String(reason ?? '').split(':')[0];
+    return WAKE_PRIORITY[base] ?? 0;
   }
 
   // 与「未读消息」无关的唤醒原因（定时器/引导）。这些原因在会话繁忙时被暂存后，
@@ -11690,7 +11953,450 @@ async function main() {
     return TIMER_WAKE_REASONS.has(String(reason ?? '').split(':')[0]);
   }
 
+// ── 快速通道：短消息 @ 直接调 ymb，不进 DSH agent（省掉 65 工具 schema + 长历史 + 多步循环） ──
+  let fastPersonaCache = null;
+  function fastPersonaV2() {
+    if (fastPersonaCache != null) return fastPersonaCache;
+    try {
+      fastPersonaCache = fs.readFileSync(path.join(ROOT, 'fast-persona.md'), 'utf8').trim();
+    } catch {
+      fastPersonaCache = '你是明日方舟的干员羽毛笔，说话短、语气慢、别用 AI 腔。只输出要发到 QQ 的话。';
+    }
+    return fastPersonaCache;
+  }
+  function fastProviderKeyV2() {
+    if (process.env.YMB_API_KEY) return process.env.YMB_API_KEY;
+    try {
+      const yml = fs.readFileSync(path.join(os.homedir(), '.dsh', '.credentials.yaml'), 'utf8');
+      const m = /YMB_API_KEY:\s*(\S+)/.exec(yml);
+      if (m) return m[1].trim();
+    } catch {}
+    return '';
+  }
+  // 单轮对话窗口：连续互动最多 sustainedMinutes（默认 15），避免和另一个 bot 互相纠缠。
+  // 窗口状态必须放进程内：social-v2.json 不持久化这两个字段，写进 st 等于每次重置。
+  const talkWindows = new Map();
+  // 刷屏防护：同一会话里同一个发送者，5 秒内 >=10 条，判定为刷屏或 bot 循环，直接丢弃本轮。
+  const floodGuardV2 = new Map();
+  function isFloodingV2(key, senderId) {
+    const now = Date.now();
+    const WINDOW = 5000;
+    const LIMIT = 10;
+    const sid = String(senderId ?? "");
+    const arr = (floodGuardV2.get(key) || []).filter((x) => now - x.t < WINDOW);
+    if (sid) arr.push({ sid, t: now });
+    floodGuardV2.set(key, arr);
+    if (!sid) return false;
+    const same = arr.filter((x) => x.sid === sid).length;
+    if (same >= LIMIT) {
+      log(`[guard] ${key} 5 秒内收到 ${same} 条来自 ${sid} 的连续消息，判定刷屏，已掐断`);
+      return true;
+    }
+    return false;
+  }
+
+  function withinTalkWindow(key, st) {
+    const now = Date.now();
+    const HOUR = 3600000;
+    const sustained = Math.max(1, Number(cfg.socialV2?.talkWindow?.sustainedMinutes) || 5) * 60000;
+    const gap = Math.max(sustained, Number(cfg.socialV2?.talkWindow?.resetGapMinutes) || 30) * 60000;
+    const maxMessages = Math.max(1, Number(cfg.socialV2?.talkWindow?.maxMessages) || 100);
+    const maxWakesPerHour = Math.max(1, Number(cfg.socialV2?.talkWindow?.maxWakesPerHour) || 3);
+    const w = talkWindows.get(key) || { start: 0, last: 0, count: 0, hourStart: 0, hourCount: 0 };
+    const last = w.last;
+    w.last = now;
+    if (!w.hourStart || now - w.hourStart > HOUR) { w.hourStart = now; w.hourCount = 0; }
+    if (w.hourCount >= maxWakesPerHour) {
+      talkWindows.set(key, w);
+      log(`[fast] ${key} 本小时已回复 ${w.hourCount} 次，达到每小时上限 ${maxWakesPerHour}，静默到下一个小时`);
+      return false;
+    }
+    if (!w.start || (last && now - last > gap)) {
+      w.start = now;
+      w.count = 0;
+      talkWindows.set(key, w);
+      return true;
+    }
+    talkWindows.set(key, w);
+    if (now - w.start > sustained) {
+      log(`[fast] ${key} 本轮对话已达 ${Math.round(sustained / 60000)} 分钟上限，暂时静默`);
+      return false;
+    }
+    if (w.count >= maxMessages) {
+      log(`[fast] ${key} 本轮已发 ${w.count} 条，达到单轮上限 ${maxMessages}，强行停止`);
+      return false;
+    }
+    w.count += 1;
+    w.hourCount += 1;
+    return true;
+  }
+
+  // 「明确指令调用功能」：必须是请求动作，不能只是提到图/歌/方舟/干员这类话题词。
+  function explicitFunctionCommandV2(text) {
+    const s = String(text || '').trim();
+    if (!s) return false;
+    return [
+      /^(?:你|能不能|可以|能|可不可以|帮我|给我|替我|帮忙|麻烦你)?(?:画|生成|做|弄|整|来|拍|出|换|找)(?:一?[张个幅]|一下|点)?(?:图|画|头像|壁纸|立绘|自拍|照片|表情包|海报|封面)/,
+      /(?:帮我|给我|替我|帮忙|麻烦你)[^。！？!?]{0,12}(?:画|生成|做|弄|整|来|拍|出|换|找)(?:一?[张个幅]|一下|点)?(?:图|画|头像|壁纸|立绘|自拍|照片|表情包|海报|封面)/,
+      /^(?:画|生成|拍|出|换)(?:一?[张个幅])/,
+      /^(?:点|来|放)(?:一?首|歌)|^(?:唱)(?:一?[首个点])?(?:歌|首|句|段)|^(?:听你唱|给我唱|唱给我|你唱(?:一?[首个]))|^(?:发|来|生成|做)(?:一?[个条段])?(?:语音|视频)/,
+      /^(?:你|能不能|可以|能|可不可以|帮我|给我|替我|帮忙|麻烦你)?(?:搜|查|搜索|百度|谷歌|找)(?:一?下|一?搜|一?个|查|搜|找|资料|攻略|剧情|干员|技能|档案)/,
+      /(?:帮我|给我|替我|帮忙|麻烦你)[^。！？!?]{0,12}(?:搜|查|搜索|百度|谷歌)/,
+      /^(?:翻译|翻一下|译一下)|(?:帮我|给我|替我|帮忙)翻译/,
+      /(?:提醒我|设(?:一?个|个)?提醒|定(?:一?个|个)?闹钟|叫我起|到点告诉我)/
+    ].some((re) => re.test(s));
+  }
+
+  // 「自身记忆强相关」：问的是以前聊过/答应过/记不记得，而不是普通闲聊。
+  function memoryRecallQuestionV2(text) {
+    const s = String(text || '');
+    return [
+      /你还?记得|记不记得|你忘了|别忘了|你记(?:得|住)|你的记忆|回忆(?:一下|起|我们|上次|之前)/,
+      /(?:我们|咱们)(?:上次|之前|以前)?[^。！？!?]{0,8}(?:说|聊|提|约|答应)(?:过|好|的)/,
+      /(?:上次|之前|以前)(?:我们|咱们|你|我|说|聊|提|答应)/,
+      /(?:你|我)(?:跟|和)你说过|你答应(?:过|我)|你跟我说过/,
+      /(?:你|我们|咱们)(?:上次|之前|以前)(?:说|聊|提|约|答应)/
+    ].some((re) => re.test(s));
+  }
+
+  // 返回 'fast'（快速通道）、'agent'（完整形态）或 'silent'（这次不回复）。
+  // 完整形态只留给：明确指令调用功能、自身记忆强相关、媒体/链接/显式要求完整模式。
+  // 快速通道额度用完时保持静默，不再为了回一句普通闲聊去重建完整 agent 上下文。
+  function fastReplyDecisionV2(key, reason) {
+    if (cfg.socialV2?.fastReply?.enabled === false) return 'agent';
+    if (!/^(atMention|nameMention|question|private)/.test(String(reason ?? ''))) return 'agent';
+    const st = getSocialV2State(key);
+    // /chat on 的 owner 私聊强制完整模式（agent），不抢快速通道
+    if (String(key) === 'private:' + String(cfg.ownerQQ ?? '') && superagentChatUntil > Date.now()) return 'agent';
+    // 管理员私聊：agent 正在跑（或已有待唤醒/排队投递）时不要抢快速通道，否则两边会各回一条、记忆互相打架
+    if (String(key) === 'private:' + String(cfg.ownerQQ ?? '') && isConversationBusyV2(key, st)) return 'agent';
+    const last = (st.recentMessages || []).filter((m) => !m.isSelf && !m.biliBrief).slice(-1)[0];
+    if (!last) return 'agent';
+    const text = String(last.plain || last.text || '');
+    if (!text.trim()) return 'agent';
+    // 显式口令优先：对方要「满血/完整版/认真回答」就不许走快速通道
+    if (/满血|完整版|完整模式|用\s*agent|叫\s*agent|切回\s*agent|认真(回答|回|答)|详细(说|讲|答)|别(用)?快速|不要快速/i.test(text)) return 'agent';
+    // 媒体/转发/链接必须交给完整形态：快速通道看不到图，也没有联网工具
+    if (last.hasMedia || last.hasForward) return 'agent';
+    if (/https?:\/\/|b23\.tv|BV[0-9A-Za-z]{10}|bilibili\.com/i.test(text)) return 'agent';
+    // 只是要表情包/斗图的：留在快速通道，那里能直接发（不走满血）
+    if (/表情包|表情|斗图/.test(text)) return withinTalkWindow(key, st) ? 'fast' : 'silent';
+    // 1) 明确指令调用功能 2) 自身记忆强相关：只有这两类普通消息才切完整形态
+    if (explicitFunctionCommandV2(text)) { log('[fast] ' + key + ' 明确指令调用功能，交给完整形态'); return 'agent'; }
+    if (memoryRecallQuestionV2(text)) { log('[fast] ' + key + ' 自身记忆强相关，交给完整形态'); return 'agent'; }
+    if (text.length > (Number(cfg.socialV2?.fastReply?.maxChars) || 400)) return 'agent';
+    return withinTalkWindow(key, st) ? 'fast' : 'silent';
+  }
+  // 快速通道能用的表情：只取有备注、有图的常用表情，给模型 6 个够挑。
+  function fastStickerChoices(limit = 6) {
+    const list = (Array.isArray(stickerEntries) ? stickerEntries : Object.values(stickerEntries || {})).filter((e) => e && e.id && e.url && (e.desc || e.localNote));
+    if (!list.length) return [];
+    return [...list]
+      .sort((a, b) => (b.useCount || 0) - (a.useCount || 0))
+      .slice(0, limit)
+      .map((e, i) => ({ ref: String(i + 1), id: String(e.id), desc: String(e.desc || e.localNote || "").replace(/\s+/g, " ").slice(0, 14) }));
+  }
+  function fastStickerHintText(choices) {
+    return [
+      "你有这些收藏表情可用（序号：备注）：",
+      ...choices.map((c) => "- " + c.ref + "：" + c.desc),
+      "想发表情时，在回复文字之后另起一行，只写 [[表情:N]]（N 是上面的序号，只能一个）；不想发就不要写这一行。表情会单独发送，不要和文字放在同一行。",
+    ].join("\n");
+  }
+
+  /**
+   * 兼容两种返回：普通 JSON 和 SSE（`data: {...}` 逐行）。
+   * 88api 的 /chat/completions 有时无视 stream:false 直接回 SSE，
+   * 之前直接 r.json() 会抛 "Unexpected token 'd'"，快速通道每次失败回退 agent。
+   */
+  async function parseChatCompletion(res) {
+    const raw = await res.text();
+    const trimmed = String(raw || '').trim();
+    if (trimmed.startsWith('{')) {
+      try { return JSON.parse(trimmed) } catch {}
+    }
+    let last = null;
+    for (const line of trimmed.split(/\r?\n/)) {
+      const s = line.trim();
+      if (!s.startsWith('data:')) continue;
+      const payload = s.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try { last = JSON.parse(payload) } catch {}
+    }
+    return last;
+  }
+
+  // 自己的显示名：跟随当前角色卡（大肥鱼 / 羽毛笔），避免 prompt 里写死某个 bot 的名字。
+  function selfNameV2() {
+    try { const name = String(readRoleState()?.role ?? "").trim(); return name || "羽毛笔"; } catch { return "羽毛笔"; }
+  }
+
+  // ── 人格档位：主人随口一句「活泼点」就微调一格，幅度 ±1，范围 1~9，默认 5 ──
+  const PERSONA_DIAL_FILE = path.join(STATE_DIR, "persona-dial.json");
+  function personaDial() {
+    const d = readJsonSafe(PERSONA_DIAL_FILE, { warmth: 5, talk: 5, gloom: 5 }) || {};
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.min(9, Math.max(1, n)) : 5; };
+    return { warmth: num(d.warmth), talk: num(d.talk), gloom: num(d.gloom) };
+  }
+  function adjustPersonaDial(text, by) {
+    const s = String(text || "");
+    const d = personaDial();
+    const before = { ...d };
+    const bump = (k, delta) => { d[k] = Math.min(9, Math.max(1, d[k] + delta)); };
+    let hit = "";
+    if (/恢复(正常|原样|默认)|做自己|别演了?|正常点/.test(s)) { d.warmth = 5; d.talk = 5; d.gloom = 5; hit = "恢复默认"; }
+    else if (/活泼|开朗|热情|积极|阳光|多说|主动点|话多点/.test(s)) { bump("warmth", 1); bump("talk", 1); bump("gloom", -1); hit = "更活泼"; }
+    else if (/安静|冷淡|少说|闭嘴|沉默|低调|话少/.test(s)) { bump("warmth", -1); bump("talk", -1); hit = "更安静"; }
+    else if (/阴郁|低沉|丧|压抑|沉重点/.test(s)) { bump("gloom", 1); bump("warmth", -1); hit = "更阴郁"; }
+    else if (/振作|开心点|乐观点|明朗/.test(s)) { bump("gloom", -1); bump("warmth", 1); hit = "更明朗"; }
+    if (!hit) return;
+    if (before.warmth === d.warmth && before.talk === d.talk && before.gloom === d.gloom) return;
+    atomicWriteJson(PERSONA_DIAL_FILE, { ...d, updatedAt: Date.now(), lastBy: String(by || "") });
+    log(`[persona] ${hit}：温度 ${before.warmth}->${d.warmth}，话量 ${before.talk}->${d.talk}，阴郁 ${before.gloom}->${d.gloom}`);
+  }
+  // ── 主人指令簿：主人说过的话都记下来，其中带要求性质的条目优先于角色卡 ──
+  const OWNER_NOTES_FILE = path.join(STATE_DIR, "owner-directives.json");
+  function ownerNotes() {
+    const arr = readJsonSafe(OWNER_NOTES_FILE, []);
+    return Array.isArray(arr) ? arr : [];
+  }
+  function ownerNoteAdd(text, by) {
+    const s = String(text || "").trim();
+    if (!s || s.startsWith("/")) return;
+    const arr = ownerNotes().filter((x) => x && x.text !== s);
+    arr.push({ t: Date.now(), by: String(by || ""), text: s.slice(0, 200) });
+    while (arr.length > 8) arr.shift();
+    atomicWriteJson(OWNER_NOTES_FILE, arr);
+  }
+  function ownerNotesLine() {
+    const arr = ownerNotes();
+    if (!arr.length) return "";
+    const lines = arr.map((x) => "- " + String(x.text || "").slice(0, 120)).join("\n");
+    return "主人最近对你说过这些话（其中带要求的，照做，优先级高于角色卡；只是闲聊的忽略）：\n" + lines;
+  }
+  function personaDialLine() {
+    const d = personaDial();
+    if (d.warmth === 5 && d.talk === 5 && d.gloom === 5) return "";
+    const w = d.warmth <= 2 ? "很冷" : d.warmth <= 4 ? "偏冷" : d.warmth >= 8 ? "很暖" : d.warmth >= 6 ? "略暖" : "中性";
+    const tk = d.talk <= 2 ? "几乎不说" : d.talk <= 4 ? "很少" : d.talk >= 8 ? "愿意多聊" : d.talk >= 6 ? "比平时多一点" : "普通";
+    const g = d.gloom >= 8 ? "非常低沉" : d.gloom >= 6 ? "偏低" : d.gloom <= 2 ? "很明朗" : d.gloom <= 4 ? "偏亮" : "中性";
+    return `你现在的状态：温度 ${d.warmth}/10（${w}），话量 ${d.talk}/10（${tk}），阴郁 ${d.gloom}/10（${g}）。这是主人最近调过的，顺着这个状态说话，不要点破。`;
+  }
+
+  async function fastReplyV2(key, reason) {
+    const started = Date.now();
+    const st = getSocialV2State(key);
+    // 必须在模型调用前取 targetSeq：调用期间新到的消息不能被这次快速回复误标已答
+    const targetSeq = Number((st.recentMessages || []).filter((m) => m && !m.isSelf && !m.biliBrief).slice(-1)[0]?.seq) || 0;
+    const markFastAnswered = () => {
+      if (!targetSeq || !Array.isArray(st.unread)) return;
+      const marked = acknowledgeMessagesV2(st, targetSeq);
+      if (marked > 0) log('[fast] ' + key + ' 已答至 seq' + targetSeq + '，未读摘除 ' + marked + ' 条');
+      if (Array.isArray(st.pendingWakeReasons)) {
+        const pb = st.pendingWakeReasons.length;
+        st.pendingWakeReasons = st.pendingWakeReasons.filter((r) => !(r && Number(r.seq) > 0 && Number(r.seq) <= targetSeq));
+        if (st.pendingWakeReasons.length !== pb) log('[fast] ' + key + ' 已答至 seq' + targetSeq + '，清掉待补发唤醒 ' + (pb - st.pendingWakeReasons.length) + ' 条');
+      }
+    };
+    const apiKey = fastProviderKeyV2();
+    if (!apiKey) { log('[fast] 缺少 YMB_API_KEY，回退 agent'); return false; }
+    const model = String(cfg.socialV2?.fastReply?.model || 'deepseek-v4.1-flash');
+    const base = String(cfg.socialV2?.fastReply?.baseUrl || 'https://88api.ai/v1').replace(/\/+$/, '');
+    const history = (st.recentMessages || []).filter((m) => !m.biliBrief).slice(-8);
+    const lines = history.map((m) => (m.isSelf ? selfNameV2() : (m.sender || '群友')) + '：' + String(m.plain || m.text || '').slice(0, 120));
+    const recentSelfLines = (st.recentMessages || [])
+      .filter((m) => m && m.isSelf && Date.now() - Number(m.time || 0) < 30 * 60 * 1000)
+      .slice(-3)
+      .map((m) => '- ' + String(m.plain || m.text || '').slice(0, 60));
+    const stage = affectionStageV2(affectionOfV2(st, key));
+    // 共享记忆摘要：和 agent 用同一份 state，避免两边说法不一致
+    const topics = (st.activeTopics || []).filter((x) => x && x.text).slice(-3).map((x) => String(x.text).slice(0, 40));
+    const speakerId = String((history.filter((m) => !m.isSelf).slice(-1)[0] || {}).userId || '');
+    const imp = speakerId && st.memberImpressions ? st.memberImpressions[speakerId] : null;
+    const impText = imp ? (typeof imp === 'string' ? imp : String(imp.summary || imp.text || imp.note || '')) : '';
+    const memoryLines = [];
+    try {
+      const sum = memoryChain.latestSummary ? memoryChain.latestSummary(key) : null;
+      if (sum && sum.text) memoryLines.push('你们之前的对话摘要：' + String(sum.text).slice(0, 400));
+      const lastIncoming = String(((history.filter((m) => !m.isSelf).slice(-1)[0]) || {}).plain || '');
+      if (lastIncoming) {
+        const hits = memoryChain.recall({ key, query: lastIncoming.slice(0, 60), limit: 3 }) || [];
+        const picked = hits.filter((hit) => hit && (hit.text || hit.plain)).slice(0, 3).map((hit) => String(hit.text || hit.plain).slice(0, 80));
+        if (picked.length) memoryLines.push('你记得的相关事情：' + picked.join('；'));
+      }
+    } catch {}
+    try { const dialLine = personaDialLine(); if (dialLine) memoryLines.push(dialLine); } catch {}
+    try { const notesLine = ownerNotesLine(); if (notesLine) memoryLines.push(notesLine); } catch {}
+    if (topics.length) memoryLines.push('你们最近聊到：' + topics.join('；'));
+    if (impText) memoryLines.push('你对这个人的印象：' + impText.slice(0, 120));
+    const userPrompt = ['最近的聊天记录：', ...lines, '', ...memoryLines, '', '现在' + (reason.startsWith('private') ? '对方给你发消息' : (reason.startsWith('atMention') ? '有人 @你' : '有人叫你')) + '，你要回一条。当前好感度阶段：' + stage.name + '。', '快速通道没有工具，也能按角色卡直接聊天。只有两种情况才输出 [[AGENT]]：①对方明确让你调用功能（例如点歌、画图、发语音、查一下、翻译、设提醒）；②对方问的只有你对过去对话的记忆才答得上来（例如你还记得、上次我们、之前说过）。普通闲聊、只是提到方舟/宝可梦/调酒/剧情/干员，或问一般知识，都不要输出 [[AGENT]]，直接按你会的好好回；拿不准就说记不清，不要假装查过。', '你刚说过的话（不要重复）：' + (recentSelfLines.length ? '\n' + recentSelfLines.join('\n') : '（无）'), '只输出要发的话本身，最多两条，每条一行。'].join('\n');
+    const stickerChoices = fastStickerChoices();
+    const stickerAskLine = stickerChoices.length
+      ? '如果对方明确要表情包/斗图，先回一句不超过 20 字的话，再另起一行只写 [[表情:N]]；不要只发图不接话。'
+      : '';
+    const prompt = [userPrompt, stickerAskLine, stickerChoices.length ? fastStickerHintText(stickerChoices) : ''].filter(Boolean).join('\n\n');
+    const r = await fetch(base + '/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: fastPersonaV2() },
+          { role: 'user', content: prompt }
+        ],
+        max_tokens: Number(cfg.socialV2?.fastReply?.maxTokens) || 180,
+        temperature: Number(cfg.socialV2?.fastReply?.temperature) || 0.7,
+        stream: false
+      }),
+      signal: AbortSignal.timeout(20000)
+    });
+    if (!r.ok) { log('[fast] 模型 HTTP ' + r.status + '，回退 agent'); return false; }
+    const j = await parseChatCompletion(r);
+    let out = String(j?.choices?.[0]?.message?.content || '').trim();
+    out = out.replace(/^["“」『]+|["“」』]+$/g, '').trim();
+    if (!out) { log('[fast] 空回复，回退 agent'); return false; }
+    if (/\[\[AGENT\]\]/.test(out)) { log('[fast] 判断需要完整形态（资料/工具/记忆），升级到 agent'); return false; }
+    let fastStickerRef = "";
+    const stickerMatch = /\[\[\s*(?:表情包|表情|sticker)\s*[:：]\s*([^\]\s|｜]{1,40})\s*\]\]/i.exec(out);
+    if (stickerMatch) {
+      fastStickerRef = stickerMatch[1].trim();
+      out = out.replace(stickerMatch[0], "").trim();
+    }
+    const parts = out.split(/\n+/).map((x) => x.trim()).filter(Boolean).slice(0, 2);
+    if (!parts.length && fastStickerRef) parts.push('喏。');
+    for (let i = 0; i < parts.length; i += 1) {
+      if (i) await sleep(600 + Math.floor(Math.random() * 900));
+      sendToQQ(key, parts[i]);
+      st.recentMessages.push({ seq: (st.lastUnreadSeq || 0) + 1, messageId: null, sender: selfNameV2(), userId: null, text: parts[i], plain: parts[i], tail: parts[i].slice(-200), quoteTargetIsSelf: false, isOwner: false, isSelf: true, viaFast: true, media: [], hasMedia: false, forwardIds: [], hasForward: false, time: Date.now() });
+    }
+    markFastAnswered();
+
+    // 快速通道发表情：由模型按语境决定（输出 [[表情:N]]），不再随机硬发
+    if (fastStickerRef) {
+      const picked = stickerChoices.find((c) => c.ref === fastStickerRef);
+      const realRef = picked ? picked.id : fastStickerRef;
+      log('[fast] ' + key + ' 附带表情 ' + (picked ? picked.ref + '（' + picked.desc + '）' : realRef));
+      void sendStickerV2(key, realRef, {}).catch((e) => log('[fast] 表情发送失败：' + (e?.message ?? e)));
+      try {
+        const stickerText = '[表情包' + (picked?.desc ? ':' + picked.desc : '') + ']';
+        st.recentMessages.push({
+          seq: (st.lastUnreadSeq || 0) + 1, messageId: null, sender: selfNameV2(), userId: null,
+          text: stickerText, plain: stickerText, tail: stickerText,
+          quoteTargetIsSelf: false, isOwner: false, isSelf: true, viaFast: true,
+          media: [], hasMedia: false, forwardIds: [], hasForward: false, time: Date.now()
+        });
+        memoryChain.archive({ key, t: Date.now(), sender: selfNameV2(), isSelf: true, text: stickerText });
+      } catch {}
+    }
+
+    try {
+      for (const part of parts) {
+        memoryChain.archive({ key, id: null, t: Date.now(), sender: selfNameV2(), isSelf: true, text: part });
+      }
+    } catch {}
+    st.lastAiReplyAt = Date.now();
+    const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
+    if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
+    saveSocialV2State();
+    log('[fast] ' + key + ' ' + reason + ' 直连回复 ' + parts.length + ' 条，' + (Date.now() - started) + 'ms');
+    return true;
+  }
+
+  // 快速通道入口：短消息 @ 先走 ymb 直连，失败/复杂情况再落到 agent
+  // 复杂问题转满血前，先用快速通道垫一句“稍等”，别让对方干等。
+  const FAST_ACK_COOLDOWN_MS = 60 * 1000;
+  const fastAckAt = new Map();
+  const FAST_ACK_FALLBACK = ['唔……我想一下。', '等一下，我想想。', '稍等，我看看。'];
+  async function fastAckLine() {
+    try {
+      const apiKey = fastProviderKeyV2();
+      if (!apiKey) return null;
+      const base = String(cfg.socialV2?.fastReply?.baseUrl || 'https://88api.ai/v1').replace(/\/+$/, '');
+      const model = String(cfg.socialV2?.fastReply?.model || 'deepseek-v4.1-flash');
+      const r = await fetch(base + '/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: fastPersonaV2() },
+            { role: 'user', content: '对方刚问了一个需要认真想的问题，你先回他一句让他稍等。只输出这一句，20 字以内，不要问句，不要解释，不要提工具。' }
+          ],
+          max_tokens: 40,
+          temperature: 0.9,
+          stream: false
+        }),
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!r.ok) return null;
+      const j = await parseChatCompletion(r);
+      const out = String(j?.choices?.[0]?.message?.content || '').replace(/["“”]/g, '').trim().split(/\n+/)[0];
+      return out ? out.slice(0, 30) : null;
+    } catch { return null; }
+  }
+  async function ackBeforeAgent(key, reason) {
+    try {
+      if (cfg.socialV2?.fastReply?.ackEnabled === false) return;
+      if (!/^(atMention|nameMention|question)/.test(String(reason ?? ''))) return;
+      // 只对“像在问正经事”的消息垫话：太短或纯招呼就不垫，免得每句都“稍等”
+      const st = getSocialV2State(key);
+      const lastMsg = (st.recentMessages || []).filter((m) => !m.isSelf && !m.biliBrief).slice(-1)[0];
+      const msgText = String(lastMsg?.plain || lastMsg?.text || '');
+      const complexish = msgText.length >= 25 || /查|搜|翻译|剧情|档案|记得|上次|之前|为什么|怎么|如何|分析|对比|帮我|总结|解释|满血|完整版|认真|详细|唱|歌|画|图|语音|视频|生成/.test(msgText);
+      if (!complexish) return;
+      const now = Date.now();
+      if (now - (fastAckAt.get(key) ?? 0) < FAST_ACK_COOLDOWN_MS) return;
+      fastAckAt.set(key, now);
+      const line = (await fastAckLine()) || FAST_ACK_FALLBACK[Math.floor(Math.random() * FAST_ACK_FALLBACK.length)];
+      if (line) await sendToQQ(key, line);
+    } catch (e) { log('[fast] 垫话失败：' + (e?.message ?? e)); }
+  }
+
+  /** 这条 seq 之后她已经发过言 = 已经答过。快通道和 agent 两条路都走这个判断。 */
+  function v2AlreadyAnswered(key, reason) {
+    const m = /@seq(\d+)/.exec(String(reason ?? ''));
+    if (!m) return false;
+    const st = getSocialV2State(key);
+    const seq = Number(m[1]);
+    const recent = Array.isArray(st.recentMessages) ? st.recentMessages : [];
+    const target = recent.find((x) => x && Number(x.seq) === seq);
+    const t = Number(target?.time) || 0;
+    if (!t) return false;
+    return recent.some((x) => x && x.isSelf && Number(x.time) > t);
+  }
+
   function scheduleWakeV2(key, reason) {
+    if (v2AlreadyAnswered(key, reason)) {
+      log(`[reserved2] ${key} 唤醒 ${reason} 已经回答过，跳过`);
+      return;
+    }
+    // 任何真实唤醒都接管普通回复检查，避免 30s 后再补一刀（快速通道也一样）
+    cancelReplyCheckV2(key);
+    let decision = 'agent';
+    try {
+      decision = fastReplyDecisionV2(key, reason);
+      if (decision === 'fast') {
+        void fastReplyV2(key, reason)
+          .then((ok) => { if (!ok) scheduleAgentWakeV2(key, reason); })
+          .catch((e) => { log('[fast] 异常：' + (e?.message ?? e)); scheduleAgentWakeV2(key, reason); });
+        return;
+      }
+      if (decision === 'silent') {
+        // 快速通道额度用完时不要为了回一句普通闲聊去重建完整 agent 上下文
+        log(`[fast] ${key} 快速通道额度已用完，跳过 ${reason}`);
+        return;
+      }
+    } catch (e) { log('[fast] 判定异常：' + (e?.message ?? e)); }
+    void ackBeforeAgent(key, reason);
+    scheduleAgentWakeV2(key, reason);
+  }
+
+  function scheduleAgentWakeV2(key, reason) {
+
+    if (cfg.socialV2?.fastReply?.agentFallback === false) {
+      log(`[fast] 未启用 agent 升级，跳过唤醒 ${key}（${reason}）`);
+      return;
+    }
     if (cfg.socialV2?.enabled === false) return;
     if (socialV2.paused) return;
     if (!isSessionAllowedInCurrentMode(key)) {
@@ -11737,31 +12443,11 @@ async function main() {
   }
 
   /**
-   * 繁忙期间暂存的「有人找你」唤醒，是否还没得到任何回应。
-   *
-   * 只看 unread 会误判：处理繁忙暂存的回合可能已经调过 qq_mark_read / 关闭等待把
-   * 未读清空，而那条 @ 是回合开始之后才到的，模型根本没看到。此时若机器人之后
-   * 没有再发过言，就必须补发，否则就是静默丢回复。比较消息时间与 lastAiReplyAt；
-   * 找不到消息（已被 recentMessages 淘汰）或时间时返回 false，维持原来的 unread
-   * 判定；定时器类唤醒不参与。
-   */
-  function directWakeUnansweredV2(st, item) {
-    if (!isDirectWakeReasonV2(item?.reason)) return false;
-    const seq = Number(item?.seq) || 0;
-    if (!seq || !Array.isArray(st?.recentMessages)) return false;
-    const msg = st.recentMessages.find((m) => m && Number(m.seq) === seq);
-    const at = Number(msg?.time) || 0;
-    if (!at) return false;
-    return (Number(st.lastAiReplyAt) || 0) <= at;
-  }
-
-  /**
    * 回合结束后补发「繁忙期间暂存」的唤醒原因。
    *
    * 两类原因必须分开处理：
    *   · 消息类（@/关键词/提问/私聊/拍一拍…）只有在那条消息还没被本回合处理掉时才补发
-   *     （unread 里还能找到它的 seq）；直接唤醒再看一眼机器人之后有没有真正发过言，
-   *     避免回合先标读、后到的 @ 被误判成已处理；
+   *     （unread 里还能找到它的 seq）；
    *   · 定时器类（timeout/replyCheck/proactiveCheck/bootstrap/admin）与未读水位无关：
    *     那一轮很可能已经把未读全部标读，用 unread 判断会让「到点唤醒」被静默吞掉 ——
    *     timeout 时 sleepTimer 已被清空，结果是会话停在「sleepUntil 已过期、无任何定时器」。
@@ -11769,40 +12455,42 @@ async function main() {
   function replayPendingWakeReasonsV2(key) {
     const st = getSocialV2State(key);
     if (!Array.isArray(st.pendingWakeReasons) || !st.pendingWakeReasons.length) return null;
-    let skipped = null;
-    // 队头可能压着「已经被上一回合处理过」的旧唤醒。旧实现只检查队头就返回：
-    // 一条过期消息会把后面真正没人答的 @/私聊永远挡在队里（回合结束后不会再有
-    // 下一次 replay），QQ 上表现为「它不理我」。这里逐个丢掉已处理的旧项，直到
-    // 找到还需要补发的那一条。
-    while (st.pendingWakeReasons.length) {
-      const item = st.pendingWakeReasons.shift();
-      if (!item || typeof item !== 'object') continue;
-      if (isTimerWakeReason(item.reason)) {
-        if (item.reason === 'timeout') {
-          log(`[reserved2] ${key} 补收繁忙期间到期的潜水定时器`);
-          setupSleepTimerV2(key);
-        } else if (item.reason === 'replyCheck') {
-          log(`[reserved2] ${key} 补排繁忙期间的回复检查`);
-          scheduleReplyCheckV2(key);
-        } else if (item.reason === 'proactiveCheck') {
-          // 主动机会有周期性重排，错过一次可接受（也不该在回合结束时立刻补一刀）。
-          log(`[reserved2] ${key} 繁忙期间的主动机会已过期，跳过补发`);
-        } else {
-          log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}`);
-          scheduleWakeV2(key, item.reason);
-        }
-        return { reason: item.reason, action: 'timer' };
-      }
-      const stillRelevant = Array.isArray(st.unread) && st.unread.some((m) => m && Number(m.seq) >= Number(item.seq));
-      if (stillRelevant || directWakeUnansweredV2(st, item)) {
-        log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}@seq${item.seq}`);
+    const item = st.pendingWakeReasons.shift();
+    if (!item || typeof item !== 'object') return null;
+    if (isTimerWakeReason(item.reason)) {
+      if (item.reason === 'timeout') {
+        log(`[reserved2] ${key} 补收繁忙期间到期的潜水定时器`);
+        setupSleepTimerV2(key);
+      } else if (item.reason === 'replyCheck') {
+        log(`[reserved2] ${key} 补排繁忙期间的回复检查`);
+        scheduleReplyCheckV2(key);
+      } else if (item.reason === 'proactiveCheck') {
+        // 主动机会有周期性重排，错过一次可接受（也不该在回合结束时立刻补一刀）。
+        log(`[reserved2] ${key} 繁忙期间的主动机会已过期，跳过补发`);
+      } else {
+        log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}`);
         scheduleWakeV2(key, item.reason);
-        return { reason: item.reason, action: 'replayed' };
       }
-      log(`[reserved2] ${key} 繁忙期间唤醒 ${item.reason}@seq${item.seq} 已被当前回合处理，跳过补发`);
-      skipped = { reason: item.reason, action: 'skipped' };
+      return { reason: item.reason, action: 'timer' };
     }
-    return skipped;
+    // 已经回答过就别补发：只看 unread 会重复
+    const seqNum = Number(item.seq) || 0;
+    const recent = Array.isArray(st.recentMessages) ? st.recentMessages : [];
+    const target = recent.find((m) => m && Number(m.seq) === seqNum) || null;
+    const targetTime = Number(target?.time) || 0;
+    const alreadyReplied = targetTime > 0 && recent.some((m) => m && m.isSelf && Number(m.time) > targetTime);
+    if (alreadyReplied) {
+      log(`[reserved2] ${key} 繁忙期间唤醒 ${item.reason}@seq${item.seq} 已经回答过，跳过补发`);
+      return { reason: item.reason, action: 'skipped' };
+    }
+    const stillRelevant = Array.isArray(st.unread) && st.unread.some((m) => m && Number(m.seq) >= seqNum);
+    if (stillRelevant) {
+      log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}@seq${item.seq}`);
+      scheduleWakeV2(key, item.reason);
+      return { reason: item.reason, action: 'replayed' };
+    }
+    log(`[reserved2] ${key} 繁忙期间唤醒 ${item.reason}@seq${item.seq} 已被当前回合处理，跳过补发`);
+    return { reason: item.reason, action: 'skipped' };
   }
 
   function setupSleepTimerV2(key) {
@@ -11852,6 +12540,22 @@ async function main() {
     st.proactiveTimer = null;
   }
 
+  /** 主动机会检查避开高峰时段（工作日 9-12、14-18 单价 ×2）：落在窗口内就推到窗口结束后。 */
+  function shiftOutOfPeak(ts) {
+    const d = new Date(ts);
+    const day = d.getDay();
+    if (day === 0 || day === 6) return ts;
+    const h = d.getHours();
+    for (const [start, end] of [[9, 12], [14, 18]]) {
+      if (h >= start && h < end) {
+        const out = new Date(ts);
+        out.setHours(end, 0, 0, 0);
+        return out.getTime();
+      }
+    }
+    return ts;
+  }
+
   function scheduleProactiveCheckV2(key) {
     if (cfg.socialV2?.proactive?.enabled === false) return;
     if (socialV2.paused || currentMode !== 'reserved2') return;
@@ -11861,7 +12565,8 @@ async function main() {
     const p = cfg.socialV2?.proactive ?? {};
     const min = Math.max(60 * 1000, Number(p.checkIntervalMinMs) || 30 * 60 * 1000);
     const max = Math.max(min, Number(p.checkIntervalMaxMs) || 90 * 60 * 1000);
-    const delay = Math.floor(min + Math.random() * (max - min));
+    const rawDelay = Math.floor(min + Math.random() * (max - min));
+    const delay = Math.max(60000, shiftOutOfPeak(Date.now() + rawDelay) - Date.now());
     st.proactiveTimer = setTimeout(() => {
       st.proactiveTimer = null;
       ensureWakeableV2(st, { key });
@@ -11877,6 +12582,20 @@ async function main() {
       const recent = Array.isArray(st.recentMessages) ? st.recentMessages : [];
       const aiCount = recent.filter((m) => m && m.isSelf && Date.now() - Number(m.time || 0) < 60 * 60 * 1000).length;
       if (aiCount >= 5) prob *= 0.3;
+      // 空转保护：没有待说的事、没有近期新消息、也没有仍在跟进的话题，就不真唤醒（定时器照常续）
+      const recentIncoming = (st.recentMessages || []).some((m) => m && !m.isSelf && Date.now() - Number(m.time || 0) < 60 * 60 * 1000);
+      const liveTopic = (st.activeTopics || []).some((tp) => tp && tp.text && Date.now() - Number(tp.lastMentionAt || 0) < 6 * 60 * 60 * 1000);
+      const nightHour = new Date().getHours();
+      if ((nightHour >= 1 && nightHour < 7) && pendingThoughts === 0) {
+        log(`[reserved2] 夜间主动检查跳过 ${key}`);
+        scheduleProactiveCheckV2(key);
+        return;
+      }
+      if (!recentIncoming && !liveTopic && pendingThoughts === 0) {
+        log(`[reserved2] 主动检查空转跳过 ${key}（无新消息/无待跟进话题）`);
+        scheduleProactiveCheckV2(key);
+        return;
+      }
       if (idle >= idleThreshold && Math.random() < prob && !isConversationBusyV2(key, st)) {
         void sendWakePromptV2(key, 'proactiveCheck').catch((error) => log(`[reserved2] proactive 唤醒异常 ${key}:`, error?.message ?? error));
       }
@@ -11938,7 +12657,139 @@ async function main() {
   }
 
   // QQ 消息 → DSH prompt
-  async function handleIncoming(kind, id, event, cfg) {
+  // ── 鱼鱼找鸡（引用一张图反查 coser；真正的查询跑在操作者 PC 上，经反向 SSH 隧道）──
+  // PC 侧：C:\Users\User\tools\coser-image-search\bin\service.mjs（127.0.0.1:9882）
+  // 隧道：ssh -R 19882:127.0.0.1:9882 → 服务器 127.0.0.1:19882
+  const fishCooldown = new Map();
+  const FISH_SERVICE_URL = 'http://127.0.0.1:19882/fish';
+  const FISH_COOLDOWN_MS = 30 * 1000;
+
+  async function handleFishLookup(key, event, mediaList) {
+    const who = `${key}|${event?.user_id ?? ''}`;
+    const now = Date.now();
+    const last = fishCooldown.get(who) ?? 0;
+    if (now - last < FISH_COOLDOWN_MS) {
+      const left = Math.ceil((FISH_COOLDOWN_MS - (now - last)) / 1000);
+      await sendToQQ(key, `刚查过，${left} 秒后再试`);
+      return;
+    }
+    // 找图：优先本条消息自带的图，其次是被引用的那条消息
+    let media = (Array.isArray(mediaList) ? mediaList : []).find((m) => m && (m.kind === 'image' || m.kind === 'sticker'));
+    if (!media) {
+      const replySeg = (event?.message ?? []).find((s) => s && s.type === 'reply' && s.data && s.data.id != null);
+      if (replySeg) {
+        try {
+          const id = Number(replySeg.data.id);
+          const raw = Number.isSafeInteger(id) ? await bot.getMessage(id) : null;
+          const quoted = raw ? extractMediaFromSegments(raw.message ?? []) : [];
+          media = quoted.find((m) => m && (m.kind === 'image' || m.kind === 'sticker'));
+        } catch (error) {
+          log(`[fish] 读取引用消息失败：${error?.message ?? error}`);
+        }
+      }
+    }
+    if (!media) {
+      await sendToQQ(key, '要引用一张图（或者图就在这条消息里）再发 /羽毛笔找鸡');
+      return;
+    }
+    fishCooldown.set(who, now);
+    // 免得别人以为没反应；真正结果接着发
+    await sendToQQ(key, '收到，开始找鸡');
+    try {
+      const fetched = await fetchMediaData([media]);
+      const img = (fetched ?? []).find((x) => x && x.data);
+      if (!img || !img.data) throw new Error('取不到这张图');
+      const res = await fetch(FISH_SERVICE_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ image_b64: img.data, mimeType: img.mimeType || 'image/jpeg' }),
+        signal: AbortSignal.timeout(200000)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) throw new Error(data.error || `找鸡服务返回 ${res.status}`);
+      const text = mdToPlain(String(data.text || '').trim()) || '没查到结果';
+      await sendToQQ(key, text);
+      log(`[fish] ${key} 完成：${(data.accounts ?? []).length} 个账号，${data.elapsedMs ?? '?'}ms，引擎 ${(data.enginesUsed ?? []).join('+') || '-'}`);
+    } catch (error) {
+      const message = String(error?.message ?? error);
+      log(`[fish] ${key} 失败：${message}`);
+      await sendToQQ(key, `羽毛笔找鸡失败了：${message}`);
+    }
+  }
+
+  // 抛硬币的每会话冷却，避免连点刷屏
+  const coinCooldown = new Map();
+
+  // ===== superagent 命令通道（仅管理员私聊）=====
+const SUPERAGENT_ENDPOINT = 'http://127.0.0.1:19885';
+const SUPERAGENT_TOKEN_FILE = 'C:\\qq-bridge\\state\\superagent-token.txt';
+const SUPERAGENT_CHAT_MS = 30 * 60 * 1000;
+let superagentChatUntil = 0;
+function superagentToken() { try { return fs.readFileSync(SUPERAGENT_TOKEN_FILE, 'utf8').trim(); } catch { return ''; } }
+async function superagentDispatch(task) {
+  // 走 SSH 反向隧道打到本机 superagent（127.0.0.1:3082）的管理 API。
+  // 必须用 node:http：superagent 的 sameOrigin 校验要求 Host 头正好是 127.0.0.1:3082，
+  // 而 fetch 不允许覆盖 Host（会被重写成隧道端口）。
+  const payload = JSON.stringify({ text: task });
+  return await new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1', port: 19885, path: '/orchestrator/api/dispatch', method: 'POST',
+      headers: {
+        host: '127.0.0.1:3082',
+        'x-orchestrator-request': '1',
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(payload),
+      },
+      timeout: 20000,
+    }, (res) => {
+      let buf = '';
+      res.on('data', (chunk) => { buf += chunk; });
+      res.on('end', () => {
+        if (res.statusCode !== 200) return reject(new Error('HTTP ' + res.statusCode + ' ' + buf.slice(0, 200)));
+        try { resolve(JSON.parse(buf)); } catch { reject(new Error('响应不是 JSON：' + buf.slice(0, 120))); }
+      });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(); reject(new Error('superagent 超时')); });
+    req.write(payload);
+    req.end();
+  });
+}
+function superagentInput(event) {
+  const parts = [];
+  for (const seg of event?.message ?? []) if (seg?.type === 'text') parts.push(String(seg?.data?.text ?? ''));
+  return parts.join(' ').trim();
+}
+// Returns true when the message was consumed and must not reach the AI pipeline.
+async function handleSuperagentPrivate(event, cfg, send) {
+  const userId = String(event?.user_id ?? '');
+  if (!userId || userId !== String(cfg.ownerQQ ?? '')) return false;
+  const input = superagentInput(event);
+  if (!input) return false;
+  const sa = /^\/sa\s+([\s\S]+)$/i.exec(input);
+  if (sa) {
+    try {
+      // 先给一声即时回执：dispatch 最长要 20 秒，没有这句对方会以为消息没发出去。
+      await send('唔，收到。我去派单。');
+      const result = await superagentDispatch(sa[1].trim());
+      await send('已派单 ✅\n触发 id：' + String(result?.id ?? '') + '\n状态：' + String(result?.result ?? ''));
+    } catch (error) {
+      await send('派单失败了：' + String(error?.message ?? error).slice(0, 160));
+    }
+    return true;
+  }
+  const chat = /^\/chat\s+(on|off|status)$/i.exec(input);
+  if (chat) {
+    const action = chat[1].toLowerCase();
+    if (action === 'on') { superagentChatUntil = Date.now() + SUPERAGENT_CHAT_MS; await send('完整模式已开启（30 分钟）\n/chat off 可切回快速通道'); }
+    else if (action === 'off') { superagentChatUntil = 0; await send('已切回快速通道\n/sa 派单 · /chat on 完整模式'); }
+    else { const left = superagentChatUntil > Date.now() ? Math.ceil((superagentChatUntil - Date.now()) / 60000) : 0; await send(left ? ('完整模式中，剩余 ' + left + ' 分钟') : '当前快速通道（默认）'); }
+    return true;
+  }
+  // 非命令私聊默认交给正常管线：短消息走快速通道；/chat on 期间由 fastReplyDecisionV2 强制完整模式。
+  return false;
+}
+async function handleIncoming(kind, id, event, cfg) {
     const key = convKey(kind, id);
     if (!modeAllowed(key, kind, id, cfg, currentMode)) {
       log(`忽略未授权会话 ${key}（当前模式 ${currentMode}，来自 ${event.user_id}）`);
@@ -11978,6 +12829,7 @@ async function main() {
     if (!isSessionAllowedInCurrentMode(key)) return;
     if (!plainContent && !quoteTargetIsSelf) return;
     const isOwner = String(event.user_id) === String(cfg.ownerQQ ?? '');
+    if (isOwner) { try { adjustPersonaDial(plainContent, event.user_id); ownerNoteAdd(plainContent, event.user_id); } catch {} }
     const roleState = readRoleState();
 
     // 若该会话有挂起的提问/审批，先当作回答处理（用当前消息自己的文字，不含引用原文）。
@@ -11995,6 +12847,46 @@ async function main() {
       return;
     }
 
+    // ── 抛硬币：50% 抛 YES / 50% 抛 NO，直接发图，不进 agent ──
+    if (/(抛|扔|掷|丢|弹)(个|一枚|一下|一)?硬币|硬币(的)?(正反面|正面|反面)|flip\s*a?\s*coin|coin\s*flip/i.test(plainContent)) {
+      const now = Date.now();
+      const lastCoin = coinCooldown.get(key) ?? 0;
+      if (now - lastCoin < 2500) return;
+      coinCooldown.set(key, now);
+      const isYes = Math.random() < 0.5;
+      const coinCfg = cfg.coin ?? {};
+      const emojiId = isYes ? coinCfg.yesSticker : coinCfg.noSticker;
+      try {
+        if (emojiId) {
+          await sendStickerV2(key, emojiId);
+        } else {
+          await sendLocalImageV2(key, path.join(ROOT, "assets", isYes ? "coin-yes-200.png" : "coin-no-200.png"));
+        }
+        log("[coin] " + key + " 抛硬币 -> " + (isYes ? "YES" : "NO"));
+        appendActivity(`${key} 抛硬币：${isYes ? "YES" : "NO"}`);
+      } catch (e) {
+        log("[coin] 抛硬币失败：" + (e?.message ?? e));
+      }
+      return;
+    }
+
+    // ── /羽毛笔找鸡：引用一张图反查 coser（服务在操作者 PC 上，经反向隧道 19882）──
+    // 放在静默模式之后、管理命令之前：群友也能用，但静默模式仍然优先。
+    //
+    // 注意：QQ 会把图片/表情/语音渲染成占位符拼在文字后面，实测「引用图 + /羽毛笔找鸡」
+    // 进到这里是 `/羽毛笔找鸡[图片]` —— 不先把 [图片] 这类占位去掉，命令永远匹配不上，
+    // 消息还会被当成普通聊天转给 AI。
+    const fishCmd = plainContent.replace(/\[[^\]]{1,10}\]/g, '').trim();
+    if (/^[\/／](?:羽毛笔找鸡|找鸡)(?:\s|$)/.test(fishCmd)) {
+      await handleFishLookup(key, event, mediaList);
+      return;
+    }
+    // 旧名字还有人在用：直接提示新命令，别让它落到「管理命令仅管理员可用」
+    if (/^[\/／]鱼鱼找鸡(?:\s|$)/.test(fishCmd)) {
+      await sendToQQ(key, '改名啦：现在用 /羽毛笔找鸡');
+      return;
+    }
+
     // 控制类话语：仅管理员（ownerQQ）可下达；群友触发直接拦截
     if (!isOwner && /进入角色扮演|退出角色扮演|切换角色|设置角色|改角色|换角色|关闭角色扮演|开启角色扮演/.test(plainContent)) {
       await sendToQQ(key, '角色切换仅管理员可在管理端操作，群内不支持。');
@@ -12004,9 +12896,7 @@ async function main() {
     // 管理命令：仅管理员（ownerQQ）可用，且由桥接直接执行（硬性，不经过模型）
     if (plainContent.startsWith('/')) {
       if (!isOwner) {
-        // 静默丢弃，不回复。以前会回一句「管理命令仅管理员可用。」：群友随手一个 /
-        // 就能让羽毛笔在群里说系统话，也等于告诉所有人这里藏着管理命令。
-        appendActivity(`${key} 群友 ${event.user_id} 发送管理命令（已忽略）：${plainContent.slice(0, 80)}`);
+        await sendToQQ(key, '管理命令仅管理员可用。');
         return;
       }
       if (plainContent === '/reset' || plainContent === '/new') {
@@ -12015,7 +12905,6 @@ async function main() {
           sessionEpoch++;
           delete state.sessions[key];
           modelAppliedSessions.delete(old);
-          sessionPromptTokens.delete(old);
           delete state.sessionPolicies[key];
           reverse.delete(old);
           collectors.delete(old);
@@ -12036,9 +12925,6 @@ async function main() {
           queuedHintAt.delete(key);
           sessionPromises.delete(key);
           drainPromptQueue(key, '会话已重置');
-          // 重置后旧会话的长轮询租约必须一起作废，否则新会话在租约到期前调用
-          // qq_wait_for_messages 会一直收到 429。
-          activeWaits.delete(canonicalV2Key(key) ?? key);
           social.recentMessages.delete(key);
           messageMediaStore.delete(key);
           social.pendingSummaries.delete(key);
@@ -12062,7 +12948,7 @@ async function main() {
           try { await withTimeout(api.stopSessionWork(old), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); }
           catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}；请在 DSH 检查旧任务`); }
           try { await withTimeout(api.workspace.archiveSession({ sessionId: old }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); } catch {}
-          await sendToQQ(key, '已重置会话，下次消息将开新上下文');
+          await sendToQQ(key, '嗯，之前的事我记不清了，重新说吧。');
         }
         return;
       }
@@ -12100,9 +12986,42 @@ async function main() {
       // 其余 / 开头内容照常发给 DSH（DSH 的斜杠命令原样执行，如 /model）
     }
 
-    // 二代仿真模式（reserved2）：唤醒调度
+  
+  // ── /jm 漫画下载：桥接直接调插件，不唤醒 AI ────────────────────────────
+  async function handleJmCommandBridge(key, id) {
+    try {
+      const mod = await import('../plugins/comic-downloader/adapters/onebot.mjs').catch(() => null);
+      if (!mod?.handleJmCommand) { log('[jm] 插件未安装或导入失败'); return; }
+      const onebot = (action, params) => onebotHttpAction(action, params, { timeoutMs: 60000 });
+      const r = await mod.handleJmCommand({ text: '/jm ' + id, key, onebot });
+      log('[jm] ' + key + ' id=' + id + ' handled=' + Boolean(r?.handled));
+    } catch (e) {
+      log('[jm] 处理失败：' + (e?.message ?? e));
+      try { await sendToQQ(key, '漫画下载出错了：' + (e?.message ?? e)); } catch {}
+    }
+  }
+  function jmAllowed(key) {
+    const kind = String(key).split(':')[0];
+    const id = Number(String(key).split(':')[1]);
+    const ownerQQ = Number(cfg.ownerQQ);
+    const allowPrivate = (cfg.allow?.private ?? []).map(Number);
+    const allowGroups = (cfg.allow?.groups ?? []).map(Number);
+    return kind === 'private' ? (id === ownerQQ || allowPrivate.includes(id)) : allowGroups.includes(id);
+  }
+
+  // 二代仿真模式（reserved2）：唤醒调度
+      // /jm 指令：交给漫画下载插件，不唤醒 AI
+      {
+        const jmText = String(plainContent || '').trim();
+        const jmCommandMatch = /^[\/／]jm(?:\s+(\d{1,10}))?$/i.exec(jmText);
+        if (jmCommandMatch && jmAllowed(key)) {
+          void handleJmCommandBridge(key, jmCommandMatch[1] || '');
+          return;
+        }
+      }
     if (currentMode === 'reserved2') {
       const sender = kind === 'group' ? (event.sender?.card || event.sender?.nickname || String(event.user_id)) : '私聊';
+      if (isFloodingV2(key, event.user_id)) return;
       appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, extractForwardIds(event.message ?? []));
       // 二代同样收集群聊黑话学习素材（AI 自主提交之外，桥接仍自动提取高频陌生词）
       if (kind === 'group') feedSlangWindow(key, sender, plainContent);
@@ -12116,8 +13035,7 @@ async function main() {
         saveSocialV2State();
         scheduleWakeV2(key, 'bootstrap');
       } else {
-        await refreshSelfCallName(kind, event?.group_id);
-        const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf, selfCallNames(kind, event?.group_id));
+        const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf);
         if (reason) {
           scheduleWakeV2(key, reason);
         }
@@ -12235,7 +13153,8 @@ async function main() {
       const now = Date.now();
       if ((queuedHintAt.get(key) ?? 0) + QUEUE_HINT_COOLDOWN_MS < now) {
         queuedHintAt.set(key, now);
-        await sendToQQ(key, '等一下，我这边有点事要收拾。你说的我记着了，弄好就回你。');
+        // 系统口吻改成羽毛笔口吻：短句、不解释、带一点她那种慢半拍的停顿。
+        await sendToQQ(key, '唔……我这边还在重启。你发的都记着了，一会儿就回你。');
       }
       log(`DSH 不可用，消息入队 (${key})`);
       return;
@@ -12251,10 +13170,10 @@ async function main() {
       }
       throw error;
     }
-    let content = [{ type: 'text', text: withSlangContext(promptText) + ROLE_STYLE_ANCHOR }];
+    let content = [{ type: 'text', text: withSlangContext(promptText) }];
     if (Array.isArray(mediaList) && mediaList.length > 0) {
       const imageParts = await resolveMediaList(mediaList);
-      content = [{ type: 'text', text: withSlangContext(promptText) + ROLE_STYLE_ANCHOR }, ...imageParts];
+      content = [{ type: 'text', text: withSlangContext(promptText) }, ...imageParts];
     }
     if (!isCurrentSession(key, sessionId)) throw new Error('投递前会话已重置或权限已变化');
     const accepted = await api.sessions.prompt({
@@ -12265,7 +13184,7 @@ async function main() {
     if (!accepted.result.ok) {
       const errText = `${accepted.result.error.code}: ${accepted.result.error.message}`;
       const safeErrText = shouldAuditKey(key) && SENSITIVE_RE.test(errText) ? '（含敏感信息，已隐藏）' : errText;
-      await sendToQQ(key, softErrorLine());
+      { const soft = softErrorFor(key); if (soft) await sendToQQ(key, soft); }
       return;
     }
     if (accepted.result.value.command) {
@@ -12322,7 +13241,7 @@ async function main() {
         if (pending.get(key) === p) pending.delete(key);
       } catch (error) {
         log('回答问题失败（保留挂起以便重试）:', error.message);
-        await sendToQQ(key, '⚠️ 回答提交失败，请再回复一次。');
+        await sendToQQ(key, '唔……刚才没发出去。你再说一遍？');
       }
       return;
     }
@@ -12431,7 +13350,7 @@ async function main() {
         pending.delete(key);
         log(`挂起请求超时 (${key})`);
         cancelPendingEntry(entry).catch(() => {});
-        sendToQQ(key, '⏰ 等待回答超时，已取消该请求');
+        sendToQQ(key, '……等太久了，先算了。');
       }
     }, cfg.questionTimeoutMs);
     entry.timer = timer;
@@ -12461,6 +13380,15 @@ async function main() {
       // 回合正常收尾：collector 立刻释放。v2TurnStartAt 留给调用方（无行动判定要用它），
       // 调用方在 `if (ended)` 分支里用完再删。
       collectors.delete(sessionId);
+      try {
+        const standbyKey = reverse.get(sessionId);
+        if (standbyKey) {
+          const stb = getSocialV2State(standbyKey);
+          stb.fastStandbyAt = Date.now();
+          saveSocialV2State();
+          log('[fast] ' + standbyKey + ' 回合结束，切回快速通道待命');
+        }
+      } catch {}
     } else if (event?.type === 'turn/end' && (!collector || collector.size?.() === 0)) {
       collectors.delete(sessionId);
       v2TurnStartAt.delete(sessionId);
@@ -12800,29 +13728,12 @@ async function main() {
                   await sendToQQ(key, plain);
                 }
               } else if (ended.reason.kind === 'error') {
-                const errObj = ended.reason.error;
-                const msg = errObj?.message ?? '未知错误';
+                const msg = ended.reason.error?.message ?? '未知错误';
                 const safeMsg = shouldAuditKey(key) && SENSITIVE_RE.test(msg) ? '（含敏感信息，已隐藏）' : msg.slice(0, 500);
-                // 只有 message 时，上游 4xx/5xx 的真实原因（状态码、响应体片段）全都丢了，
-                // 排查只能靠猜。这里把 code/status/cause/details 也拼进日志（同样过敏感信息过滤）。
-                let extra = '';
-                try {
-                  const bits = [
-                    errObj?.name && errObj.name !== 'Error' ? `name=${errObj.name}` : '',
-                    errObj?.code ? `code=${errObj.code}` : '',
-                    errObj?.status ? `status=${errObj.status}` : '',
-                    errObj?.statusCode ? `statusCode=${errObj.statusCode}` : '',
-                    errObj?.cause?.message ? `cause=${errObj.cause.message}` : '',
-                    errObj?.details ? `details=${typeof errObj.details === 'string' ? errObj.details : JSON.stringify(errObj.details)}` : '',
-                  ].filter(Boolean).join(' ');
-                  if (bits) {
-                    extra = shouldAuditKey(key) && SENSITIVE_RE.test(bits) ? ' 〔详情含敏感信息，已隐藏〕' : ` 〔${bits.slice(0, 400)}〕`;
-                  }
-                } catch {}
                 // 以前这里只发 QQ、不写日志：出问题时 bridge.log 里什么都没有，排查只能靠猜（PR #24）。
-                log(`⚠️ agent 处理出错 (${key})：${safeMsg}${extra}`);
+                log(`⚠️ agent 处理出错 (${key})：${safeMsg}`);
                 appendActivity(`${key} agent 处理出错：${safeMsg.slice(0, 80)}`);
-                await sendToQQ(key, softErrorLine());
+                { const soft = softErrorFor(key); if (soft) await sendToQQ(key, soft); }
                 if (isFarewell) {
                   const st = socialState(key);
                   if (st.phase === 'exiting') {
@@ -12834,7 +13745,7 @@ async function main() {
                 }
               } else if (ended.reason.kind === 'aborted') {
                 log(`⏹️ 回合被中止 (${key})`);
-                await sendToQQ(key, '⏹️ 已停止');
+                await sendToQQ(key, '嗯，停了。');
                 if (isFarewell) {
                   const st = socialState(key);
                   if (st.phase === 'exiting') {
@@ -12970,6 +13881,9 @@ async function main() {
     // 统一按字符串比较：网关可能把 id 序列化成 number/string 混用，
     // 用 `===` 漏掉自己发的消息会进入正常处理（reserved2 下 AI 会回答自己 / chat 下可能回复循环）。
     if (String(event?.user_id ?? '') === String(event?.self_id ?? '')) return;
+    try {
+      if (await handleSuperagentPrivate(event, cfg, (value) => bot.sendPrivateMessage(event.user_id, text(value)))) return;
+    } catch (error) { log('superagent 命令处理出错:', error?.message ?? error); }
     try { await handleIncoming('private', event.user_id, event, cfg); } catch (error) { log('处理私聊消息出错:', error?.message ?? error); }
   });
   bot.onGroupMessage(async (event) => {
@@ -13174,6 +14088,7 @@ async function main() {
     log(`SnowLuma 首次连接未成功（将在后台自动重连并尝试自愈 WS token）: ${error?.message ?? error}`);
   });
   log('桥接已启动。按 Ctrl+C 退出。');
+if (cfg.dsh?.pinReasoningEffort === true) log('思考档位已固定：不发送 reasoningEffort（pinReasoningEffort=true）');
   // 预热表情库：启动时同步一次 QQ 收藏表情，失败不阻塞（AI 首次调用工具时还会再试）。
   if (cfg.socialV2?.sticker?.enabled !== false) {
     syncStickerLibrary(true).catch((error) => log('启动预热表情库失败:', error?.message ?? error));
@@ -13181,6 +14096,8 @@ async function main() {
   startDshWatch();
   startSnowlumaWatch();
   startConsoleServer();
+  startSelfHashWatch();
+  setTimeout(() => { try { restoreReminders() } catch (error) { log('恢复提醒失败:', error?.message ?? error) } }, 15000);
 
   await pumpMux();
 }

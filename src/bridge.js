@@ -35,6 +35,25 @@ import { createTokenLedger, usageOfEvent } from './token-ledger.js';
 import { createMemoryChain } from './memory-chain.js';
 // PR #3/#15/#16：歌单的唯一事实来源是语音库目录，扫目录得到「能唱的歌」。
 import { findLibrarySong, groupLibraryBySinger, groupLibrarySongs, listLibrarySongs, listLibrarySongTitles } from './song-library.js';
+// 配置层（读取/规范化/原子回写 + 部署路径解析）已抽到独立模块（PR #17）。
+// 这里只 import 纯函数；loadConfig 仍留在本文件 —— 服务器版有 socialV2/fastReply/voice/
+// memoryChain 等专属配置，不能直接用仓库里的通用版本。
+import {
+  normalizeModeInput,
+  settingFromDshNamespace,
+  readJsonSafe,
+  readConfigObject,
+  renameWithRetry,
+  atomicWriteJson,
+  atomicWriteText,
+  applyRoleInjectLimit,
+  normalizeReasoningEffort,
+  normalizeOwnerQQ,
+  normalizeIdList,
+  resolveConfigPath,
+  resolveStateDir,
+} from './bridge-config.js';
+
 // PR #8/#10：唤醒词只应指向机器人本人，旧 DeepSeek 别名要剔掉。
 import { stripLegacyWakeKeywords, isLegacySelfAliasName, LEGACY_SELF_ALIAS_KEYWORDS } from './wake-keywords.js';
 import {
@@ -107,11 +126,6 @@ const MODE_INPUT_ALIASES = Object.freeze({
 const VALID_MODES = Object.freeze([...new Set(Object.values(MODE_INPUT_ALIASES))]);
 
 /** 输入侧归一：返回内部拼写；无法识别返回 null，由调用方 fail-closed。 */
-function normalizeModeInput(value) {
-  if (typeof value !== 'string') return null;
-  const key = value.trim();
-  return Object.prototype.hasOwnProperty.call(MODE_INPUT_ALIASES, key) ? MODE_INPUT_ALIASES[key] : null;
-}
 
 /**
  * 从 DSH `settings.describe` 的一个命名空间里读某个键，**user 层优先、value 回退**。
@@ -123,27 +137,9 @@ function normalizeModeInput(value) {
  * 写哪读哪：`user` 里有显式值就用它，否则回退 `value`（从没写过时 `user` 是空对象，
  * 老行为不变；DSH 以后修好热更新也继续正确）。
  */
-function settingFromDshNamespace(ns, key) {
-  if (!ns || typeof ns !== 'object') return undefined;
-  for (const layer of [ns.user, ns.value]) {
-    if (!layer || typeof layer !== 'object' || Array.isArray(layer)) continue;
-    if (Object.prototype.hasOwnProperty.call(layer, key) && layer[key] !== undefined) return layer[key];
-  }
-  return undefined;
-}
 
 // 读取 JSON 文件并容错：Windows 下常见 UTF-8 BOM（\uFEFF）会令 JSON.parse 失败。
 // required=true 时文件缺失或解析失败直接抛错（用于启动必需配置，fail-fast）。
-function readJsonSafe(file, fallback, required = false) {
-  try {
-    let text = fs.readFileSync(file, 'utf8');
-    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
-    return JSON.parse(text);
-  } catch (error) {
-    if (required) throw new Error(`配置文件读取/解析失败：${file}（${error?.message ?? error}）`);
-    return fallback;
-  }
-}
 
 /**
  * 读取 config.json，并保证拿到一个**可安全改写的普通对象**。
@@ -156,62 +152,16 @@ function readJsonSafe(file, fallback, required = false) {
  * 所以：不是普通对象就抛错，让调用方的 try/catch 返回 500（与各端点注释里
  * "配置文件损坏时直接 500，绝不回写" 的既有约定一致）。
  */
-function readConfigObject(file) {
-  const parsed = readJsonSafe(file, null, true);
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    const kind = parsed === null ? 'null' : Array.isArray(parsed) ? '数组' : typeof parsed;
-    throw new Error(`config.json 顶层不是对象（实际是 ${kind}），已拒绝改写以免覆盖整份配置：${file}`);
-  }
-  return parsed;
-}
 
 /**
  * 原子替换：`fs.renameSync` 覆盖一个「正被别人打开」的目标，在 Windows 上会抛 EPERM
  * （Defender / 编辑器 / 资源管理器预览 / 云同步都可能在这个窗口里碰它）。
  * 实测本机可复现。这里退避重试几次；实在不行才抛，让调用方决定怎么提示。
  */
-function renameWithRetry(from, to, attempts = 4) {
-  let lastError;
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      fs.renameSync(from, to);
-      return;
-    } catch (error) {
-      lastError = error;
-      if (error?.code !== 'EPERM' && error?.code !== 'EBUSY' && error?.code !== 'EACCES') throw error;
-      // 同步忙等一小会儿：调用点大多在启动/收尾路径，不值得为它改成异步。
-      try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40 * (i + 1)); } catch {}
-    }
-  }
-  throw lastError;
-}
 
 // 原子写 JSON 文件：先写唯一临时文件再 rename，避免进程中断写坏配置，也避免固定临时名被并发/符号链接攻击利用。
-function atomicWriteJson(file, obj) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-    renameWithRetry(tmp, file);
-  } catch (error) {
-    // 失败时别把随机名临时文件留在 state/ 里当垃圾。
-    try { fs.unlinkSync(tmp); } catch {}
-    throw error;
-  }
-}
 
 // 原子写文本文件。
-function atomicWriteText(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
-    renameWithRetry(tmp, file);
-  } catch (error) {
-    try { fs.unlinkSync(tmp); } catch {}
-    throw error;
-  }
-}
 
 // 控制台鉴权 token：未配置时自动生成并持久化到 state/console-token，避免默认无鉴权。
 function loadOrCreateConsoleToken() {
@@ -295,11 +245,6 @@ const ROLE_CONTENT_MAX_BYTES = 64 * 1024;
 // （1000~20000）；启动时由 applyRoleInjectLimit() 写入。
 const ROLE_INJECT_MAX_CHARS_DEFAULT = 8000;
 let roleInjectMaxChars = ROLE_INJECT_MAX_CHARS_DEFAULT;
-function applyRoleInjectLimit(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return ROLE_INJECT_MAX_CHARS_DEFAULT;
-  return Math.min(20000, Math.max(1000, Math.round(n)));
-}
 const ROLE_RESERVED_NAMES = new Set(['README']);
 // Windows 保留设备名：roles/CON.md 这类路径会被系统当成设备而不是文件，
 // 写入会失败甚至挂起，因此在人格名层面直接拒绝。
@@ -584,13 +529,6 @@ let modelSelectionEpoch = 0;
 // 'off' 虽然合法（关闭思考），但 QQ 聊天助手依赖思考，控制台不提供该档。
 const REASONING_EFFORT_OPTIONS = ['low', 'high', 'max'];
 const REASONING_EFFORT_DEFAULT = 'max';
-function normalizeReasoningEffort(value) {
-  const v = String(value ?? '').trim().toLowerCase();
-  if (!REASONING_EFFORT_OPTIONS.includes(v)) {
-    throw new Error(`思考强度只能是 ${REASONING_EFFORT_OPTIONS.join(' / ')}`);
-  }
-  return v;
-}
 
 // 敏感文本脱敏：把 SENSITIVE_RE 命中的片段替换为 ***，供日志/反馈/活动记录写入前使用。
 // SENSITIVE_RE 未带 g 标志，这里动态补 g 以替换所有命中片段。
@@ -643,21 +581,8 @@ function sanitizeRoleName(name) {
 }
 
 // 管理员 QQ（ownerQQ）规范化：空值=未设置；必须是正整数 QQ 号。
-function normalizeOwnerQQ(value) {
-  if (value === undefined || value === null) return null;
-  const s = String(value).trim();
-  if (!s) return null;
-  if (!/^\d+$/.test(s)) throw new Error('ownerQQ 必须是 QQ 号（正整数）');
-  const n = Number(s);
-  if (!Number.isSafeInteger(n) || n <= 0) throw new Error('ownerQQ 必须是 QQ 号（正整数）');
-  return n;
-}
 
 // 白名单/黑名单值规范化：只接受字符串或数字数组，非数组按空列表处理（fail-closed 语义由调用方决定）。
-function normalizeIdList(value) {
-  if (!Array.isArray(value)) return [];
-  return value.map((v) => String(v).trim()).filter((v) => /^\d+$/.test(v));
-}
 
 // ── 配置 ────────────────────────────────────────────────────────────────────
 function loadConfig() {

@@ -3,7 +3,10 @@
 > 一句话说明每个顶层目录干什么、`scripts/` 里的命名约定是什么、哪些脚本像是过期的一次性产物。
 > 本文**只描述现状**，不构成改动指令。文档索引见 [README.md](README.md)。
 >
-> 最后核对：2026-09-29（v0.2.0 / DSH 0.2.0-rc.2 适配）。新增目录/脚本时请顺手补一行。
+> 最后核对：2026-11-05（v0.2.1-r1）。新增目录/脚本时请顺手补一行。
+>
+> 本文同时描述本机工作树和 GitHub 上的公开仓库；标 🏠 的路径被 `.gitignore` 排除，
+> 只在本机存在，GitHub 上不可见。
 
 ---
 
@@ -21,15 +24,18 @@ DSH/                         ← 工作区根（不是仓库根）
 
 | 目录 | 作用 | 能不能删/动 |
 | --- | --- | --- |
-| `src/` | **桥接内核**：主程序、DSH 客户端、三个 MCP server、黑话/表情/语音共享库 | 不能动。`bridge.js` 是主程序（约 10,400 行，QSH 计划拆分）；`voice-core.js` 与 `snowluma-conn.js` 是**独立工具也在用的单一实现**。**目录里只应有 `.js`**：曾经的 `bridge.js.bak-*` 会污染全局搜索并看起来像 module，2026-09-20 已移出（见下） |
-| `scripts/` | 调试 / 测试 / 一次性运维脚本（见第二节命名约定） | 测试脚本不能删；`cleanup-*` / `fix-*` / `patch-*` / `diag-*` 多为历史遗留 |
+| `src/` | **桥接内核**：主程序、DSH 客户端、三个 MCP server、黑话/表情/语音共享库；`core/` 放可独立单测的会话路由 | 不能动。`bridge.js` 是主程序（约 10,400 行，QSH 计划拆分）；`voice-core.js` 与 `snowluma-conn.js` 是**独立工具也在用的单一实现**。历史模块是 `.js`、新模块与单测是 `.mjs`；备份文件（`bridge.js.bak-*`）不再入库 |
+| `scripts/` | 测试 / 探针 / 运维脚本（见第二节命名约定） | 测试脚本不能删；`cleanup-*` / `fix-*` / `patch-*` / `diag-*` 多为历史遗留（且大多被 `.gitignore` 排除，只在本机） |
 | `dsh/` | 要装进 DSH 的东西：`agent-presets/qq-chat`、`agent-presets/qq-chat-v2`（preset 的**权威源**，含工具白名单 `qq-tool-restrict.mjs` 的 re-export 壳）。DSH 0.1.7 起 preset 以 bundle patch 形式安装，patch 由 `scripts/build-agent-preset-patches.mjs` 从这里的源生成到 `plugins/qq-agent-presets/presets/` | 改 preset 会影响所有人设行为；改完必须重新生成 patch |
 | `plugins/` | DSH 插件：`qq-mode-console`（暴露 `qq-mode` 设置命名空间；**只有 host 半**，浏览器 UI 卡片未实现）、`qq-agent-presets`（生成两个 preset 行 + 携带唯一的 `qq-tool-restrict` 权威实现） | 改了要重装/重启 DSH |
 | `public/` | 浏览器静态资源：`console.html`（桥接自带控制台，127.0.0.1:3100） | 目录里只应有这一个文件；历史备份 `console.html.bak` 已移出仓库 |
-| `roles/` | 人格卡（`小鲸鱼.md` / `傲娇助手.md` / `README.md`）：控制台「人格与角色」页可编辑，保存即生效 | 用户内容，别乱动 |
-| `assets/` | 仓库用图片等资源（`deepseek娘.png`；`project-intro.mp4` 已改为 Release 附件、不入库） | 别加体积大的二进制 |
-| `audio/` | **语音库**（用户的真实音频）。桥接的 AI 语音工具只能发这里的文件；独立 `voice-tool` 默认也指向这里 | **用户文件，绝不删除/移动** |
-| `state/` | **运行时数据**（会话映射、模式、角色、黑话库、日志、锁、令牌）。`.gitignore` 排除 | **用户数据，绝不删除/移动** |
+| `roles/` | 人格卡（`羽毛笔.md` / `大肥鱼.md` / `傲娇助手.md` / `README.md`；`refs/` 是参考图）：控制台「人格与角色」页可编辑，保存即生效 | 用户内容，别乱动 |
+| `assets/` | 仓库用图片等静态资源（`deepseek娘.png`；`project-intro.mp4` 已改为 Release 附件、不入库） | 别加体积大的二进制 |
+| `exports/` | `scripts/export-role-card-txt.mjs` 生成的人格卡纯文本（按日期分文件） | 生成物，可随时重跑；别手改 |
+| `fast-persona.md`（根文件） | 快速通道人设，由 `roles/羽毛笔.md` 生成 | 生成物，改人设请改 `roles/` 后重跑 `build-fast-persona.mjs` |
+| `node.cmd` / `start.bat` / `restart.bat` | Windows 启动器：node 查找 shim、带看门狗的重启循环、按锁文件/进程安全重启 | 运维入口，改前先读脚本注释 |
+| `audio/` | **语音库**（用户的真实音频）。桥接的 AI 语音工具只能发这里的文件；独立 `voice-tool` 默认也指向这里 | **用户文件，绝不删除/移动**（🏠 不入库） |
+| `state/` | **运行时数据**（会话映射、模式、角色、黑话库、日志、锁、令牌）。`.gitignore` 排除 | **用户数据，绝不删除/移动**（🏠 不入库） |
 | `docs/` | 全部文档，按用途分子目录（见第三节） | 见第三节 |
 | `node_modules/` `.npm-cache/` | 依赖与 npm 缓存 | 忽略 |
 | `config.json` | 运行配置（真实配置**不入库**）；模板是 `config.example.json` | 值属于用户，别改 |
@@ -38,7 +44,8 @@ DSH/                         ← 工作区根（不是仓库根）
 
 ## 二、`scripts/` 命名约定
 
-脚本共 87 个文件（83 个 `.mjs` + 4 个 JSON 基线，另有 `fixtures/` 目录）。按前缀区分用途：
+脚本在 GitHub 上被跟踪的有 99 个文件（95 个 `.mjs` + 3 个 JSON 基线 + 1 个 HTML 基线，另有 `fixtures/` 目录）；
+本机工作树里还会多出一些被 `.gitignore` 排除的一次性脚本（见第四节）。按前缀区分用途：
 
 | 前缀 / 形态 | 含义 | 归宿 |
 | --- | --- | --- |
@@ -74,27 +81,29 @@ DSH/                         ← 工作区根（不是仓库根）
 
 ```
 docs/
-├── README.md     # 文档索引（每篇一句话 + 是否仍然有效）  ← 先看这个
+├── README.md     # 文档索引（每篇一句话 + 是否仍然有效 + 是否公开）  ← 先看这个
 ├── FOLDER_MAP.md # 本文件
-├── guides/       # 面向使用者/运维：DSH_SETUP / DSH_020_ADAPTATION / SECURITY_BASELINE / TOKEN_USAGE_CONSOLE / CONSOLE-UI-TESTING / PRIVACY / PROJECT_GUIDE / VOICE
-├── design/       # 设计与规划：GEN2_SIMULATION_PLAN / SOCIAL_MODE_PLAN / DSH_QQ_TOOLS_PLAN / 真人语感策略
-├── research/     # 调研：SnowLuma功能调研 / 免打扰 / 表情包 / 本地模型选型
-├── audits/       # 审查与优化报告（最新的全项目体检是 AUDIT_REPORT_2026-09-20）
-└── legacy/       # 历史归档（已被取代 / 问题已全部修复的旧报告）
+├── guides/       # 🔗 公开：DSH_SETUP / DSH_020、DSH_021 适配 / SECURITY_BASELINE / PRIVACY / TOKEN_USAGE_CONSOLE / CONSOLE-UI-TESTING / SVG_RENDER
+│                 # 🏠 仅本机：PROJECT_GUIDE.md / VOICE.md
+├── reference/    # 🔗 公开：snowluma-tools.json（SnowLuma API 工具清单快照，维护 qq_* 工具时对照）
+├── design/       # 🏠 仅本机：GEN2_SIMULATION_PLAN / SOCIAL_MODE_PLAN / DSH_QQ_TOOLS_PLAN / 真人语感策略
+├── research/     # 🏠 仅本机：SnowLuma功能调研 / 免打扰 / 表情包 / 本地模型选型
+├── audits/       # 🏠 仅本机：审查与优化报告（最新的全项目体检是 AUDIT_REPORT_2026-09-20）
+└── legacy/       # 🏠 仅本机：历史归档（已被取代 / 问题已全部修复的旧报告）
 ```
 
-> ⚠️ **哪些文档真的会进公开仓库**：`.gitignore` 第 52–64 行把
+> ⚠️ **哪些文档真的会进公开仓库**：`.gitignore` 第 51–64 行把
 > `docs/audits/`、`docs/design/`、`docs/legacy/`、`docs/research/` 以及
 > `docs/guides/PROJECT_GUIDE.md`、`docs/guides/VOICE.md` **整体排除**了
 > （原因写在那里：这批文档里扫出过多份含本机真实路径的内容）。
-> 也就是说：**只有 `docs/README.md`、`docs/FOLDER_MAP.md` 与 `docs/guides/` 下的其余几篇会出现在 GitHub 上**，
-> 上面那份索引里指向 `audits/` `design/` `legacy/` `research/` 的链接**对公开读者是死链**，只在本机有效。
-> 因此：**要公开的新文档请放 `docs/guides/`**（新写的 `DSH_020_ADAPTATION.md` 就放这里）；
+> 也就是说：**`docs/README.md`、`docs/FOLDER_MAP.md`、`docs/guides/` 的公开几篇与 `docs/reference/` 会出现在 GitHub 上**，
+> 🏠 条目只在本地有意义（给它们写链接，对公开读者就是死链，所以 [README.md](README.md) 只写路径、不做链接）。
+> 因此：**要公开的新文档请放 `docs/guides/`**；
 > 放进那四个目录 = 只在本机可见，`git add` 会直接被 .gitignore 挡下。
 
-规则：**根目录只留 `README.md` / `README.en.md` / `RULES.md` 三个文档**，其余一律进 `docs/` 对应子目录，
-并在 [README.md](README.md) 索引里登记一行（含「仍然有效 / 被谁取代」）。
-（根目录另有 `AGENTS.md`：给编码 agent 的规则入口，不是文档，详见其中「新版 bridge.js」一节。）
+规则：**根目录只留 `README.md` / `README.en.md` / `RULES.md` 三个文档**（另有 `AGENTS.md`
+agent 规则入口、`LICENSE` 与生成的 `fast-persona.md`），其余一律进 `docs/` 对应子目录，
+并在 [README.md](README.md) 索引里登记一行（含「仍然有效 / 被谁取代」与「🔗 公开 / 🏠 仅本机」）。
 
 ---
 
@@ -103,6 +112,7 @@ docs/
 > 判断依据：`.gitignore` 已把它们列为「Local one-off dev/debug/patch scripts（machine-specific paths/IDs,
 > or bound to artifacts of a single probe run under `state/`）」——也就是说作者当初就认为**它们不该进公开仓库**；
 > 加上脚本内容绑定某一次运行留下的 `state/` 残留。**本次整理没有移动或删除任何脚本**，仅列出待人工确认。
+> 这些脚本都被 `.gitignore` 排除，**GitHub 上并不存在**；本机工作树里才有，列出来是给本机维护时看的。
 
 | 脚本 | 像是过期的理由 |
 | --- | --- |

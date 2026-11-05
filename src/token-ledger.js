@@ -256,6 +256,18 @@ export function createTokenLedger({
 
   // ── 落盘 ────────────────────────────────────────────────────────────────
   function appendLine(record) {
+    // 单次调用的 cacheHit / cacheMiss 不可能超过模型窗口（DeepSeek 约 128k）。
+    // 超过这个量级的 `turn` 采样是 DSH 把「会话累计 usage」当成单次推过来的，
+    // 直接写进去会把按天统计整体拉高好几倍（实测出现过单条 4200 万）。
+    if (record && record.k === 'turn') {
+      const b = record.b || {};
+      const hit = Number(b.cacheHit) || 0;
+      const miss = Number(b.cacheMiss) || 0;
+      if (hit > 200000 || miss > 200000) {
+        log(`token 账本：跳过异常采样（hit=${hit} miss=${miss}，疑似累计值）`);
+        return false;
+      }
+    }
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.appendFileSync(file, `${JSON.stringify(record)}\n`, 'utf8');

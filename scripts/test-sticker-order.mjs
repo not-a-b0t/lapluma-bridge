@@ -124,6 +124,14 @@ console.log('## 重排 + 校验');
   ok(verify.status === 0, '--verify 通过');
 }
 
+console.log('## 幂等：顺序已一致时不再移动');
+{
+  const before = state.moves.length;
+  const res = await run(['--apply', ...common]);
+  ok(res.status === 0, '再次 --apply 退出码 0');
+  ok(state.moves.length === before, '没有产生新的移动');
+}
+
 console.log('## 还原');
 {
   ok(Boolean(backupFile), '拿到重排前的快照路径');

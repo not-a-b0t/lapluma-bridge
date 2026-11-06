@@ -227,6 +227,12 @@ async function main() {
     if (faces.length !== order.length) {
       throw new Error(`快照有 ${order.length} 张，线上有 ${faces.length} 张，数量不一致，已拒绝还原`);
     }
+    // 数量相同但集合不同（期间删了 A 又收了 B）同样拒绝：move 一个不存在的 id 会半途失败。
+    const live = new Set(faces.map((f) => f.id));
+    const stale = order.filter((id) => !live.has(id));
+    if (stale.length) {
+      throw new Error(`快照里有 ${stale.length} 个表情已不在收藏中（例如 ${stale[0]}），需人工重排`);
+    }
     console.log(`还原到快照 ${path.basename(opts.restoreFile)}（${order.length} 张）…`);
     await applyArrayOrder(client, order, order.length);
     const after = (await client.listFaces()).map((f) => f.id);
@@ -260,7 +266,11 @@ async function main() {
     return 0;
   }
 
-  // apply：先备份，再按「期望数组顺序」逐张 move，最后校验。
+  // apply：顺序已经一致就直接收工（不写多余快照），否则先备份 → 逐张 move → 校验。
+  if (diffPanel(plan, currentPanel).length === 0) {
+    console.log('当前顺序已经是计划顺序，未做任何移动。');
+    return 0;
+  }
   const backup = writeBackup(opts.stateDir, faces);
   console.log(`已备份当前顺序：${backup}`);
   const target = panelToArrayOrder(plan.panel);

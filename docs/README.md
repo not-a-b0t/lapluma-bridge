@@ -16,6 +16,7 @@
 | 文档 | 一句话说明 | 状态 | 可见性 |
 | --- | --- | --- | --- |
 | [guides/DSH_SETUP.md](guides/DSH_SETUP.md) | DSH 端安装说明：`qq-chat` / `qq-chat-v2` preset 与三个 MCP server 怎么挂到目标设备的 DSH 上 | ✅ | 🔗 |
+| [guides/RAG_KNOWLEDGE_BASES.md](guides/RAG_KNOWLEDGE_BASES.md) | **话题知识库（RAG）**：三国杀 / 炉石传说 / 火影忍者手游 / CS 赛事 四个离线库的目录结构、数据源、DSH 挂载行、执行期白名单前缀与重建自查步骤 | ✅ 2026-11 新增 | 🔗 |
 | [guides/SERVER_DEPLOY.md](guides/SERVER_DEPLOY.md) | **服务器部署（Linux + systemd）**：SnowLuma/DSH 拓扑、仓库外配置与运行数据（`QQ_BRIDGE_CONFIG` / `QQ_BRIDGE_STATE_DIR`）、systemd 单元、上线前自检、升级回滚与安全清单 | ✅ 2026-11 新增 | 🔗 |
 | [guides/DSH_021_ADAPTATION.md](guides/DSH_021_ADAPTATION.md) | **DSH 0.2.1 适配改动记录**（0.2.0 → 0.2.1）：两处真实断裂——P0 `{{cwd}}` 提示词变量被删（每回合直接 error、QQ 完全不回）、P1 `working_directory` 进全局层；含协议面零漂移的实测结论与逐条「判定无需改动」表 | ✅ **最新**；升级 DSH 前先看 §6 的增量清单 | 🔗 |
 | [guides/DSH_020_ADAPTATION.md](guides/DSH_020_ADAPTATION.md) | **DSH 0.2.0 适配改动记录**（v0.1.7 → v0.2.0）：逐条列出为适配 0.2.0-rc.2 做的改动（现象/为什么必须改/证据/怎么验证），并单列「复核后判定兼容、因此没改」的部分 | ✅ 仍有效（0.2.1 未推翻其中任何结论）；升级 DSH 前先读 §10 的操作清单 | 🔗 |

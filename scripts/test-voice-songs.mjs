@@ -18,6 +18,7 @@ import {
   SONG_META_FILE,
   SONG_PREFIX,
   findLibrarySong,
+  formatSongMenu,
   groupLibrarySongs,
   inferSongTitle,
   installLibrarySong,
@@ -31,6 +32,7 @@ import {
   readSongMeta,
   songCategoryFromFile,
   songFileName,
+  songMenuGroups,
   songTitleFromFile,
   writeSongMeta
 } from '../src/song-library.js';
@@ -228,18 +230,39 @@ console.log('## 发布入库');
   ok(leftovers.length === 0, '原子写入不留下临时文件', leftovers.join('、'));
 }
 
+console.log('## 歌单分类 + 例曲（报歌单不再按歌手/风格）');
+{
+  const songs = [
+    ...Array.from({ length: 8 }, (_, i) => ({ title: `翻唱曲${i + 1}`, category: '翻唱', singer: `歌手${i + 1}` })),
+    { title: '纯音乐甲', category: '纯音乐', singer: '' }
+  ];
+  const groups = songMenuGroups(songs, { examples: 3 });
+  ok(groups.length === 2, '按分类分组（翻唱在前、纯音乐在后）');
+  ok(groups[0].category === '翻唱' && groups[0].count === 8, '翻唱分类数量正确', String(groups[0]?.count));
+  ok(groups[0].examples.length === 3 && groups[0].more === 5, '只给前几条例曲，其余报「还有几首」');
+  ok(groups[1].category === '纯音乐' && groups[1].count === 1, '纯音乐单独一组');
+
+  const menu = formatSongMenu(songs, { examples: 3 });
+  ok(menu.includes('【翻唱】8 首：翻唱曲1、翻唱曲2、翻唱曲3…（还有 5 首）'), '翻唱一行含数量 + 例曲 + 剩余', menu);
+  ok(menu.includes('【纯音乐】1 首：纯音乐甲'), '纯音乐一行不报「还有」', menu);
+  ok(!/歌手1|歌手2/.test(menu), '歌单不按歌手列人名');
+  ok(!/华语流行|欧美流行/.test(menu), '歌单不按风格分组');
+  ok(formatSongMenu(songs, { examples: 40 }).includes('翻唱曲8'), '例曲上限足够时列全');
+}
+
 console.log('## bridge.js 接入（静态检查）');
 {
   const bridge = fs.readFileSync(path.join(ROOT, 'src', 'bridge.js'), 'utf8');
   ok(/from '\.\/song-library\.js'/.test(bridge), 'bridge 引用了 song-library');
-  ok(/listLibrarySongTitles\(coverAudioDir\(\)\)/.test(bridge), 'listCoverSongs 走语音库扫描');
-  ok(/findLibrarySong\(coverAudioDir\(\), name\)/.test(bridge), 'findCoverFile 走实际文件查找');
-  ok(/groupLibrarySongs/.test(bridge) && /listSongCatalog\(\)/.test(bridge), '提示词按分类分组生成');
-  ok(/sing:随机/.test(bridge), '提示词说明随机点歌用法');
-  ok(/return voiceCfg\(\)\.dir/.test(bridge), 'coverAudioDir 跟随 socialV2.voice.dir');
+  ok(/listLibrarySongs\(vc\.dir\)/.test(bridge), '歌单/点歌走语音库实时扫描');
+  ok(/findLibrarySong\(vc\.dir, text\)/.test(bridge), '点歌按实际文件查找');
+  ok(/groupLibrarySongs/.test(bridge) && /formatSongMenu/.test(bridge), '歌单按分类分组 + 例曲');
+  ok(/buildLiveSongLineV2\(\)/.test(bridge), '提示词里的【能唱的歌】按语音库实时生成');
+  ok(/sing:歌名/.test(bridge) && /随机/.test(bridge), '点歌支持 sing: 前缀与随机点歌');
+  ok(/const vc = voiceCfg\(\)/.test(bridge), '语音库目录跟随 socialV2.voice.dir');
   ok(!/startsWith\('羽毛笔-RVC-'\)/.test(bridge), '不再写死 RVC 前缀');
-  ok(/songs: listCoverSongs\(\)/.test(bridge), '/api/voice/list 暴露同一份歌单（便于核对同步）');
-  ok(/songGroups: listSongCatalog\(\)/.test(bridge), '/api/voice/list 暴露分类明细');
+  ok(/url\.pathname === '\/api\/voice\/list'/.test(bridge), '/api/voice/list 暴露语音库文件');
+  ok(/voices: items/.test(bridge), '/api/voice/list 返回文件明细');
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

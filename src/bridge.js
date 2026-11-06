@@ -35,7 +35,7 @@ import { resolvePriceTable, normalizeUsage } from './model-prices.js';
 import { createTokenLedger, usageOfEvent } from './token-ledger.js';
 import { createMemoryChain } from './memory-chain.js';
 // PR #3/#15/#16：歌单的唯一事实来源是语音库目录，扫目录得到「能唱的歌」。
-import { findLibrarySong, groupLibraryBySinger, groupLibraryByStyle, groupLibrarySongs, listLibrarySongs, listLibrarySongTitles } from './song-library.js';
+import { findLibrarySong, formatSongMenu, groupLibraryBySinger, groupLibraryByStyle, groupLibrarySongs, listLibrarySongs, listLibrarySongTitles } from './song-library.js';
 // 配置层（读取/规范化/原子回写 + 部署路径解析）已抽到独立模块（PR #17）。
 // 这里只 import 纯函数；loadConfig 仍留在本文件 —— 服务器版有 socialV2/fastReply/voice/
 // memoryChain 等专属配置，不能直接用仓库里的通用版本。
@@ -10746,6 +10746,23 @@ try {
     return kept.join('\n');
   }
 
+  // 【能唱的歌】：每轮按语音库重扫一遍，新歌进库 / 删歌立刻反映。
+  // 以前这份名单写死在角色卡里（roles/<角色>.md 的「能唱的：…」），训练出来的新歌
+  // 不加进那张卡就不算数，歌单和点歌口径永远漂移（2026-11-06 用户反馈「语音库实时同步没生效」）。
+  // 只扫顶层目录、只认规范名，成本是一次 readdir，比每轮多几百字提示词便宜得多。
+  function buildLiveSongLineV2() {
+    try {
+      const vc = voiceCfg();
+      if (!vc?.enabled) return '';
+      const songs = listLibrarySongs(vc.dir);
+      if (!songs.length) return '';
+      const menu = formatSongMenu(songs, { examples: 40 });
+      return `【能唱的歌】（每轮按语音库实时生成，点歌以此为准；名单里没有的就是没练过，别编）\n${menu}\n\n`;
+    } catch {
+      return '';
+    }
+  }
+
   // QQ 群成员名片/昵称缓存：@ 段解析用，避免每条消息都调一次 OneBot API。
   const groupMemberNameCache = new Map(); // `groupId:userId` -> { name, ts }
   const GROUP_MEMBER_NAME_TTL_MS = 5 * 60 * 1000;
@@ -11708,10 +11725,12 @@ try {
     // 人设卡每轮注入：角色卡是核心内容，不做摘要、不靠模型自觉去调 qq_get_prompt。
     const personaText = currentRoleHintV2();
     const personaLine = personaText ? `${personaText}\n\n` : '';
+    // 语音库实时歌单：紧跟在人设卡后面，压掉角色卡里那张已经过期的旧名单。
+    const liveSongLine = buildLiveSongLineV2();
     // 回合纪律：控制 agent 单回合的工具调用与时长
     const turnDisciplineLine = '【回合纪律】这个回合只处理「当前这批未读」：看完、该回的回完就结束，不要在回合里反复等新消息（qq_wait_for_messages 单次最多 60 秒）；睡觉前才做观察，观察一次就够。每回合最多 5 次工具调用（读消息、发送、等待都算），到 5 次就收尾；陈述句发完直接收尾，不必为等回复再看一眼。回合拖得越久，别人 @ 你时排队越久。\n【省着用】能一次拿到的信息一次拿完（例如读未读时顺手把要回的图片一起取），不要反复单条查；空等/轮询最多 1 次；同一件事不要拆成多个工具调用。\n\n';
     const fastHandoffLine = buildFastHandoffV2(st);
-    const base = turnDisciplineLine + fastHandoffLine + roleLine + identityLine + tokenLine + initialPromptLine + personaLine + antiAiLine + proactiveLine + stickerLine + replyLine + statusLine + wakeLine + memoryLine + memoryChainLine + fastSelfLine + participationLine + preSleepLine + timeSenseLine + affectionLine + recallLine + selfNoteLine + convoPolicyLine;
+    const base = turnDisciplineLine + fastHandoffLine + roleLine + identityLine + tokenLine + initialPromptLine + personaLine + liveSongLine + antiAiLine + proactiveLine + stickerLine + replyLine + statusLine + wakeLine + memoryLine + memoryChainLine + fastSelfLine + participationLine + preSleepLine + timeSenseLine + affectionLine + recallLine + selfNoteLine + convoPolicyLine;
     // 唤醒原因里的那条消息本身多旧：`atMention@seq194` 这种形态能反查到原消息。
     const triggeredSeq = wakeReasonSeq(reason);
     const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;
@@ -12358,22 +12377,15 @@ try {
       });
     };
 
-    // ① 歌单查询：直接回曲库，不调模型
+    // ① 歌单查询：分类优先 + 例曲，直接回曲库，不调模型。
+    // 用户问「有什么歌」要的是「有哪些类型、每类几首、随手给几首例子」，
+    // 不是按风格/歌手报一串人名 —— 报歌手等于没告诉他哪首能点。
     if (/歌单|能唱|会唱|有哪些歌|曲库|什么歌/.test(text)) {
       const all = listLibrarySongs(vc.dir);
       if (!all.length) { await replyText('曲库现在是空的。'); return true; }
-      const covers = all.filter((s) => s.category !== '纯音乐');
-      const STYLE_ORDER = ['华语流行', '欧美流行', '二次元游戏', '梗曲网络', 'DJ改编', '未分类'];
-      const byStyle = groupLibraryByStyle(covers, STYLE_ORDER);
-      // 简洁版：只报「风格 + 数量 + 歌手」，不逐首列；想细看可以问某个歌手。
-      const lines = byStyle.map((g) => {
-        const singers = [...new Set(g.songs.map((s) => s.singer).filter(Boolean))];
-        return `【${g.style}】${g.songs.length} 首${singers.length ? '：' + singers.join('、') : ''}`;
-      });
-      const inst = all.filter((s) => s.category === '纯音乐');
-      if (inst.length) lines.push(`【纯音乐】${inst.length} 首：${inst.map((s) => s.title).join('、')}`);
-      await replyText('……会这些。想听哪首，说名字就行。\n' + lines.join('\n'));
-      log(`[fast] ${key} 歌单查询已直接回复（${byStyle.length} 类 + ${inst.length} 首纯音乐）`);
+      const menu = formatSongMenu(all, { examples: 6 });
+      await replyText(`唱过的就这些。\n${menu}\n要哪个，说名字。`);
+      log(`[fast] ${key} 歌单查询已直接回复（按分类 ${all.length} 首）`);
       return true;
     }
 
@@ -12389,7 +12401,7 @@ try {
         const list = allSongs.filter((s) => s.singer === singerName);
         if (!WANT_PLAY.test(text)) {
           const titles = list.map((s) => s.title).join('、');
-          await replyText(`${singerName}的，${list.length} 首：${titles}。\n要哪首，或者说「来首${singerName}的」我挑一首。`);
+          await replyText(`${singerName}的 ${list.length} 首：${titles}。\n要哪个？`);
           log(`[fast] ${key} 歌手歌单「${singerName}」已直接回复（${list.length} 首）`);
           return true;
         }
@@ -12414,7 +12426,7 @@ try {
     // ③ 点歌：查库 → 直接发语音
     const hit = findLibrarySong(vc.dir, text);
     if (!hit || !hit.fileName) {
-      await replyText(`这首没练过。歌单里有能唱的，或者直接说歌名。`);
+      await replyText('这首没练过。\n说「歌单」能看我会的。');
       log(`[fast] ${key} 点歌「${text}」未命中，已提示用法`);
       return true;
     }

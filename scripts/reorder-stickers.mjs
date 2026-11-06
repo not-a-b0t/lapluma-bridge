@@ -149,7 +149,7 @@ function describe(faces) {
   return (id) => byId.get(id) || '（无备注）';
 }
 
-function printPanelPanel(label, panel, labelOf) {
+function printPanel(label, panel, labelOf) {
   console.log(`${label}（面板左 → 右，共 ${panel.length} 张）：`);
   panel.forEach((id, index) => {
     console.log(`  ${String(index + 1).padStart(2, '0')}. ${labelOf(id)}`);
@@ -259,8 +259,8 @@ async function main() {
   }
 
   if (opts.mode === 'plan') {
-    printPanelPanel('当前顺序', currentPanel, labelOf);
-    printPanelPanel('计划顺序', plan.panel, labelOf);
+    printPanel('当前顺序', currentPanel, labelOf);
+    printPanel('计划顺序', plan.panel, labelOf);
     const diff = diffPanel(plan, currentPanel);
     console.log(diff.length ? `\n需要移动 ${diff.length} 个位置。` : '\n当前顺序已经是计划顺序，无需移动。');
     return 0;

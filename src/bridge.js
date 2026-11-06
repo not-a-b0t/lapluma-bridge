@@ -12496,7 +12496,7 @@ try {
     try { const notesLine = ownerNotesLine(); if (notesLine) memoryLines.push(notesLine); } catch {}
     if (topics.length) memoryLines.push('你们最近聊到：' + topics.join('；'));
     if (impText) memoryLines.push('你对这个人的印象：' + impText.slice(0, 120));
-    const userPrompt = ['最近的聊天记录：', ...lines, '', ...memoryLines, '', '现在' + (reason.startsWith('private') ? '对方给你发消息' : (reason.startsWith('atMention') ? '有人 @你' : '有人叫你')) + '，你要回一条。当前好感度阶段：' + stage.name + '。', '快速通道没有工具，也能按角色卡直接聊天。只有两种情况才输出 [[AGENT]]：①对方明确让你调用功能（例如点歌、画图、发语音、查一下、翻译、设提醒）；②对方问的只有你对过去对话的记忆才答得上来（例如你还记得、上次我们、之前说过）。普通闲聊、只是提到方舟/宝可梦/调酒/剧情/干员，或问一般知识，都不要输出 [[AGENT]]，直接按你会的好好回；拿不准就说记不清，不要假装查过。', '你刚说过的话（不要重复）：' + (recentSelfLines.length ? '\n' + recentSelfLines.join('\n') : '（无）'), '只输出要发的话本身，最多两条，每条一行。'].join('\n');
+    const userPrompt = ['最近的聊天记录：', ...lines, '', ...memoryLines, '', '现在' + (reason.startsWith('private') ? '对方给你发消息' : (reason.startsWith('atMention') ? '有人 @你' : '有人叫你')) + '，你要回一条。当前好感度阶段：' + stage.name + '。', '快速通道没有工具，也能按角色卡直接聊天。只有两种情况才输出 [[AGENT]]：①对方明确让你调用功能（例如点歌、画图、发语音、查一下、翻译、设提醒）；②对方问的只有你对过去对话的记忆才答得上来（例如你还记得、上次我们、之前说过）。普通闲聊、只是提到方舟/宝可梦/调酒/剧情/干员，或问一般知识，都不要输出 [[AGENT]]，直接按你会的好好回；拿不准就说记不清，不要假装查过。', '别编造具体的人/事/查证过程；但常识性问题（病、药、剂量、做法、选哪个）要直接给能用的答案，记不清的细节说不确定就行，不要拿「不知道」当整段回复。', '对方明确点名问你具体事（病、药、剂量、怎么弄、选哪个）时，按常识给具体可用的答案和建议；不要用「我是 AI」「我不是医生」「你自己看着办」回避，也不要装傻打岔。', '你刚说过的话（不要重复）：' + (recentSelfLines.length ? '\n' + recentSelfLines.join('\n') : '（无）'), '只输出要发的话本身，最多两条，每条一行。'].join('\n');
     const stickerChoices = fastStickerChoices();
     const stickerAskLine = stickerChoices.length
       ? '如果对方明确要表情包/斗图，先回一句不超过 20 字的话，再另起一行只写 [[表情:N]]；不要只发图不接话。'
@@ -12644,8 +12644,20 @@ try {
       decision = fastReplyDecisionV2(key, reason);
       if (decision === 'fast') {
         void fastReplyV2(key, reason)
-          .then((ok) => { if (!ok) scheduleAgentWakeV2(key, reason); })
-          .catch((e) => { log('[fast] 异常：' + (e?.message ?? e)); scheduleAgentWakeV2(key, reason); });
+          .then((ok) => {
+            if (ok) return;
+            // agentFallback=false 表示纯快速形态：快速通道没产出就跳过，不要为一句闲聊重建整段 agent 上下文（合入自本机版）。
+            if (cfg.socialV2?.fastReply?.agentFallback === false) {
+              log('[fast] ' + key + ' 快速通道未产出内容，本次跳过（不升级 agent）');
+              return;
+            }
+            scheduleAgentWakeV2(key, reason);
+          })
+          .catch((e) => {
+            log('[fast] 异常：' + (e?.message ?? e));
+            if (cfg.socialV2?.fastReply?.agentFallback === false) return;
+            scheduleAgentWakeV2(key, reason);
+          });
         return;
       }
       if (decision === 'song') {
@@ -13125,7 +13137,12 @@ async function handleIncoming(kind, id, event, cfg) {
     const quoteTargetIsSelf = await isQuoteTargetSelf(event.message ?? [], kind, id, event.self_id);
     if (!isSessionAllowedInCurrentMode(key)) return;
     if (!plainContent && !quoteTargetIsSelf) return;
-    const isOwner = String(event.user_id) === String(cfg.ownerQQ ?? '');
+    // 自己发出去的消息会被 QQ 回显成 incoming（user_id === self_id）：
+    // 那是我自己的话，不是主人指令。收录进去会把「我不会开药」这类自己的拒答
+    // 变成对下一轮的硬性要求，形成自我强化的拒答闭环（2026-11-06 修，合入自本机版）。
+    const selfEcho = event.self_id != null
+      && String(event.user_id) === String(event.self_id);
+    const isOwner = !selfEcho && String(event.user_id) === String(cfg.ownerQQ ?? '');
     if (isOwner) { try { adjustPersonaDial(plainContent, event.user_id); ownerNoteAdd(plainContent, event.user_id); } catch {} }
     const roleState = readRoleState();
 

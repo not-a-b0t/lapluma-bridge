@@ -351,6 +351,39 @@ export function groupLibrarySongs(songs) {
     .filter((group) => group.songs.length > 0);
 }
 
+/**
+ * 歌单条目（分类优先 + 例曲）：报歌单时的唯一格式来源，桥接直答与提示词注入共用。
+ * 返回 [{ category, count, titles, examples, more }]：
+ *   titles   该类全部歌名（点歌时按名字匹配）
+ *   examples 前 `examples` 条（先报类型和数量，再给几首例子，不刷屏）
+ *   more     没列出来的数量
+ * 顺序固定为 SONG_CATEGORIES（翻唱 → 纯音乐），不按歌手/风格拆 —— 用户要的是
+ * 「有哪些类型、每类几首、随手给几首例子」，按歌手分组只会变成一串人名。
+ */
+export function songMenuGroups(songs, { examples = 6 } = {}) {
+  const limit = Math.max(1, Math.floor(Number(examples) || 6));
+  return groupLibrarySongs(songs).map((group) => {
+    const titles = group.songs.map((song) => song.title);
+    return {
+      category: group.category,
+      count: titles.length,
+      titles,
+      examples: titles.slice(0, limit),
+      more: Math.max(0, titles.length - limit)
+    };
+  });
+}
+
+/** 歌单一行文本：`【翻唱】18 首：晴天、兰亭序、…（还有 12 首）`。 */
+export function formatSongMenu(songs, { examples = 6 } = {}) {
+  return songMenuGroups(songs, { examples })
+    .map((group) => {
+      const tail = group.more ? `…（还有 ${group.more} 首）` : '';
+      return `【${group.category}】${group.count} 首：${group.examples.join('、')}${tail}`;
+    })
+    .join('\n');
+}
+
   /**
    * 按歌手分组（歌单展示用）：有歌手的按歌手归类，没有的归到「其他」。
    * 返回 [{ singer, songs }]，按歌曲数量降序。

@@ -215,6 +215,12 @@ export const RESTRICTED_TOOL_NAMES = Object.freeze([...KNOWN_DANGEROUS_GLOBAL_TO
 const SAFE_PREFIXES = [
   'mcp__pokemon-rag__',
   'mcp__arknights-rag__',
+  // 只读离线资料库（SQLite FTS5 + stdio，检索类工具，无写操作、无出站请求）：
+  // 说明与重建步骤见 docs/guides/RAG_KNOWLEDGE_BASES.md
+  'mcp__sanguosha-rag__',
+  'mcp__hearthstone-rag__',
+  'mcp__naruto-mobile-rag__',
+  'mcp__cs-esports-rag__',
   'mcp__selfimage__',
   'mcp__snowluma__',
   'mcp__snowluma-host__',

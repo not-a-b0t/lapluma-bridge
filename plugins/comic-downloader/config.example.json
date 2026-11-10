@@ -1,0 +1,23 @@
+{
+  "// 说明": "把这个文件复制成 config.json 再改。相对路径都相对插件目录，换位置不用改配置。",
+  "enabled": true,
+  "exe": "jmcomic",
+  "// exe": "填 jmcomic 可执行文件全路径；如果装的是 pip 包，这里填 python 或 python3 也行（会自动用 -m jmcomic）",
+  "option": "./option.yml",
+  "flag": "./.disabled",
+  "outDir": "./漫画",
+  "pythonPath": "python",
+  "// pythonPath": "只在图不是 JPEG（要转格式才能塞进 PDF）时才用得上，需要那个 python 装了 Pillow",
+  "sendMode": "pdf",
+  "// sendMode": "pdf = 拼成一个 PDF 发文件 / images = 逐张发图 / both = 都要",
+  "maxImages": 20,
+  "imagesPerMessage": 3,
+  "maxPdfBytes": 104857600,
+  "timeoutMs": 600000,
+  "keepBusinessDays": 0,
+  "// keepBusinessDays": "0 = 永不自动删（默认，别人的磁盘不该被我清）；想自动清理就填天数",
+  "maxAlbums": 0,
+  "// maxAlbums": "0 = 不按本数清理；填 5 就是超过 5 本时删最旧的",
+  "pruneCount": 4,
+  "shred": true
+}

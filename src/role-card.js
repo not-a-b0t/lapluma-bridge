@@ -19,7 +19,13 @@ const MODE_TAGS = [
   { mode: 'v1', re: /[\[〔（(]\s*(?:一代|1\s*代|v1|reserved)\s*[\]〕）)]/gi },
 ];
 
+// 「仅引导」标记：标了它的小节（如语音/媒体等操作规则）不在每轮提示词里注入，
+// 只在 bootstrap 引导唤醒时随全卡注入一次——这些规则与工具描述重复，每轮注入是浪费。
+const BOOTSTRAP_TAG_RE = /[\[〔（(]\s*(?:仅引导|引导|bootstrap)\s*[\]〕）)]/gi;
+
 function detectMode(heading) {
+  BOOTSTRAP_TAG_RE.lastIndex = 0;
+  if (BOOTSTRAP_TAG_RE.test(heading)) return 'bootstrap';
   for (const tag of MODE_TAGS) {
     tag.re.lastIndex = 0;
     if (tag.re.test(heading)) return tag.mode;
@@ -29,6 +35,8 @@ function detectMode(heading) {
 
 function stripModeTags(heading) {
   let out = String(heading);
+  BOOTSTRAP_TAG_RE.lastIndex = 0;
+  out = out.replace(BOOTSTRAP_TAG_RE, '');
   for (const tag of MODE_TAGS) {
     tag.re.lastIndex = 0;
     out = out.replace(tag.re, '');
@@ -43,7 +51,7 @@ function stripModeTags(heading) {
 export function parseRoleSections(text) {
   const sections = [];
   let current = null;
-  for (const line of String(text ?? '').split('\n')) {
+  for (const line of String(text ?? '').split(/\r?\n/)) {
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (!heading) {
       if (!current) {
@@ -63,11 +71,14 @@ export function parseRoleSections(text) {
 /**
  * 取出某次仿真真正要注入的人格文本（已去掉模式标记）。
  * @param {'v1'|'v2'} mode
+ * @param {{includeBootstrap?: boolean}} [options] includeBootstrap=true 时把〔仅引导〕小节一并带上
  */
-export function selectRoleText(text, mode) {
+export function selectRoleText(text, mode, options) {
   const want = mode === 'v1' ? 'v1' : 'v2';
+  const includeBootstrap = options?.includeBootstrap === true;
   return parseRoleSections(text)
-    .filter((section) => section.mode === 'all' || section.mode === want)
+    .filter((section) => section.mode === 'all' || section.mode === want
+      || (includeBootstrap && section.mode === 'bootstrap'))
     .map((section) => section.lines.join('\n'))
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')

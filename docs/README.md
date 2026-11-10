@@ -14,6 +14,9 @@
 | [guides/PROJECT_GUIDE.md](guides/PROJECT_GUIDE.md) | **权威项目说明书**（113 KB / 1450+ 行）：架构、内外核划分、数据流、配置全解、安全机制、调试与改进指南，含 2026-08-20 ~ 2026-09-11 的逐轮更新记录 | ✅ **唯一权威版本**（另一份同名精简版已归档到 legacy，见下） |
 | [guides/DSH_SETUP.md](guides/DSH_SETUP.md) | DSH 端安装说明：`qq-chat` / `qq-chat-v2` preset 与三个 MCP server 怎么挂到目标设备的 DSH 上 | ✅ |
 | [guides/VOICE.md](guides/VOICE.md) | 语音发送全解：独立工具（`voice-tool/` 的图形界面与命令行）、桥接 CLI、AI 工具、控制台面板，以及**工具拆出后的配置解析顺序** | ✅ 2026 整理时已更新（工具移到上一级 `voice-tool/`） |
+| [guides/GSV-VOICE.md](guides/GSV-VOICE.md) | **用 GPT-SoVITS 让机器人发语音**：装 GSV（`api_v2.py` / 9880）、准备参考音频与逐字台词、`socialV2.gsv` 配置、`qq_send_voice(text=...)` 现合成、排错表 | ✅ 2026-10-27 新增 |
+| [guides/GSV-REMOTE.md](guides/GSV-REMOTE.md) | **GSV 跨机器部署**：显卡机器装 GSV 并 `-a 0.0.0.0` 监听、Tailscale/frp 打通网络、`remote`/`apiKey` 配置、验证命令 | ✅ 2026-10-27 新增 |
+| [guides/MODEL-ROUTES.md](guides/MODEL-ROUTES.md) | **按会话分配模型线路**：`dsh.modelRoutes` 让指定群走另一个 provider/model、生效时机、日志与验证、思考档位兼容处理 | ✅ 2026-10-28 新增 |
 | [guides/TOKEN_USAGE_CONSOLE.md](guides/TOKEN_USAGE_CONSOLE.md) | 控制台「令牌与花费」看板：数据来源、计价口径（峰谷分时）、API、配置 | ✅ |
 | [guides/CONSOLE-UI-TESTING.md](guides/CONSOLE-UI-TESTING.md) | 控制台离线预览（`npm run preview:console`）与离线浏览器回归（`npm run test:console-ui`）怎么用 | ✅ 2026 整理时自 `scripts/` 移入 |
 | [guides/SECURITY_BASELINE.md](guides/SECURITY_BASELINE.md) | **安全基线与威胁模型**：威胁主体、已实现的边界（准入/工具面/出站/控制台/落盘/网络）、已知残余风险、发布前回归清单、改动检查单 | ✅ **改动安全相关代码前必读**（2026-09-20 新增） |

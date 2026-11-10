@@ -1,0 +1,15 @@
+﻿import { NodeApiClient } from './src/dsh-client.js'
+const api = new NodeApiClient('http://127.0.0.1:6733', 8000, {})
+const sid = 'session-c6e2e36a-c5ba-4738-b449-4de89adc1d86'
+const before = await api.sessions.list({})
+const item = (before?.result?.value?.items ?? []).find((s) => s.sessionId === sid)
+console.log('before title =', item?.projections?.values?.title)
+const r = await api.sessions.rename({ sessionId: sid, title: '测试改名-可还原' })
+console.log('rename resp:', JSON.stringify(r).slice(0, 200))
+const after = await api.sessions.list({})
+const it2 = (after?.result?.value?.items ?? []).find((s) => s.sessionId === sid)
+console.log('after title =', it2?.projections?.values?.title)
+const back = await api.sessions.rename({ sessionId: sid, title: item?.projections?.values?.title ?? '旧标题' })
+console.log('restore resp ok:', back?.result?.ok)
+const after2 = await api.sessions.list({})
+console.log('restored title =', (after2?.result?.value?.items ?? []).find((s) => s.sessionId === sid)?.projections?.values?.title)

@@ -1,4 +1,4 @@
-// QQ 桥接安全硬边界：只允许 QQ MCP 工具与少量无害模型侧工具。
+﻿// QQ 桥接安全硬边界：只允许 QQ MCP 工具与少量无害模型侧工具。
 //
 import fs from 'node:fs'
 import path from 'node:path'
@@ -215,10 +215,16 @@ export const RESTRICTED_TOOL_NAMES = Object.freeze([...KNOWN_DANGEROUS_GLOBAL_TO
 const SAFE_PREFIXES = [
   'mcp__pokemon-rag__',
   'mcp__arknights-rag__',
+  'mcp__bangdream-rag__',
+  'mcp__jjk-rag__',
   'mcp__selfimage__',
   'mcp__snowluma__',
   'mcp__snowluma-host__',
   'mcp__web-search-safe__',
+  // 调酒知识库（离线只读 RAG）：只暴露检索类工具，不碰文件/网络/命令。
+  // 允许它是因为群聊里问「内格罗尼怎么调」属于典型的角色内知识问答；
+  // 若日后给该 MCP 加了写入/导入工具，必须同步收紧前缀或改成逐个工具名放行。
+  'mcp__cocktail-rag__',
 ]
 
 // 无害模型侧工具：ask_user_question 用于把问题转给管理员/用户，

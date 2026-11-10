@@ -27,6 +27,13 @@ const log = (...a) => { if (!QUIET) console.log('[sync-dsh-url]', ...a); };
 
 const MARKER = 'dsh web authentication required';
 
+// 反向隧道端口段（19880-19899）：这些是 sshd -R 转发的对端服务，
+// 其中 19885 指向另一台机器上的 DSH，也会返回同样的 401 指纹。
+// 本机 DSH 永远不会监听这一段，必须排除，否则 DSH 重启窗口内会被误判写回。
+const TUNNEL_PORT_MIN = 19880;
+const TUNNEL_PORT_MAX = 19899;
+const isTunnelPort = (p) => p >= TUNNEL_PORT_MIN && p <= TUNNEL_PORT_MAX;
+
 function listeningPorts() {
   const ports = new Set();
   let out = '';
@@ -82,7 +89,7 @@ async function main() {
     return 0;
   }
 
-  const ports = listeningPorts().filter((p) => p !== currentPort);
+  const ports = listeningPorts().filter((p) => p !== currentPort && !isTunnelPort(p));
   const found = [];
   const BATCH = 8;
   for (let i = 0; i < ports.length; i += BATCH) {

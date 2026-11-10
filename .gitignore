@@ -8,6 +8,11 @@ config.json
 *.log
 *.bak
 *.bak-*
+# 下划线风格备份（config.json.bak_baseurl 等）：与 *.bak-* 同类，且常含密钥
+*.bak_*
+
+# B 站扫码登录凭据（SESSDATA/bili_jct，等同密钥）
+dsh-tools/bili-brief/credentials.json
 
 # Local development / planning / research docs (not part of public project)
 /PROJECT_GUIDE.md
@@ -66,9 +71,6 @@ docs/guides/VOICE.md
 # 语音库（用户个人音频素材，config.json 的 socialV2.voice.dir 指向此处）
 audio/
 
+# 图片服务的本地线路配置（含真实 apiKey，与 config.json 同类）
+img/api.json
 
-# ── 本机一次性补丁脚本与备份（含本机路径 / 历史快照，不进仓库）──────────────
-/patch-*.py
-/patch_*.mjs
-/tmp-*.mjs
-*.bak_*

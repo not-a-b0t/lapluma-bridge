@@ -77,9 +77,12 @@ test('social autonomy and visual, forwarding, sticker and web capabilities remai
     'qq_send_poke', 'qq_list_stickers', 'qq_get_sticker_image', 'qq_send_sticker',
     'qq_collect_sticker', 'qq_sticker_note', 'qq_get_self_image',
     'qq_set_sticker_remark', '只有管理端明确开启后才能用',
-    'qq_list_voices', 'qq_send_voice', 'verified=true 才代表这条语音确实落地',
-    '语音**默认是关闭的**', '不要假装发了语音',
+    'qq_list_voices', 'qq_send_voice', 'verified=true 才算真的发出',
+    '【发语音（已开启）】', '不要假装发过',
     'mcp__web-search-safe__web_search', 'mcp__web-search-safe__web_fetch',
+    // 调酒知识库（离线 RAG）：能力名 + “查得到就照配方说、查不到别编” + “不必每次都查”
+    '【调酒知识库】', 'mcp__cocktail-rag__cocktail_search', 'cocktail_by_ingredient',
+    '别自己编配方和比例', '不必每次都查',
   ]) assert.ok(prefix.includes(text), `missing capability or voice rule: ${text}`);
 });
 

@@ -674,6 +674,21 @@ const CFG_WHITELIST_ARRAY_PATHS = ['social.mustReplyKeywords','socialV2.wake.rec
 const CFG_WHITELIST_STRING_PATHS = ['dsh.baseUrl','dsh.provider','dsh.model','snowluma.wsUrl','snowluma.httpUrl','sessionCwd','agentPreset','workspaceTitle','ackMessage','socialV2.voice.ttsUrl','socialV2.vision.baseUrl','socialV2.asr.baseUrl','webSearch.baseURL','socialV2.fastReply.baseUrl'];;
 // ══ 配置白名单 结束 ═══════════════════════════════════════════════════════
 
+// ── slang.extractMinMessages 读取规范化（2026-12-10）────────────────────────
+// 原来两处读取点都是 `Math.max(1, Number(cfg.slang?.extractMinMessages ?? 50))`，
+// 四种输入会静默走偏：
+//   "20"  → 字符串被 Number 收下，等于接受字符串；
+//   true  → 1，等于把布尔当数量；
+//   3.5   → 3.5，小数阈值；
+//   "abc" → NaN，Math.max(1, NaN) 仍是 NaN，而 NaN 在 `messages.length < min`
+//          里恒为 false —— 阈值等于失效，窗口再短也会开始跑。
+// 只接受 [1, 10000] 的整数，其余一律回落到 50；与启动期数字规则同一范围，
+// 避免「启动校验放过、运行时又按另一套解释」的分叉。
+const SLANG_EXTRACT_MIN_DEFAULT = 50;
+function slangExtractMinMessages(raw) {
+  return Number.isInteger(raw) && raw >= 1 && raw <= 10000 ? raw : SLANG_EXTRACT_MIN_DEFAULT;
+}
+
 function validateConfigInputV2(raw, logFn = () => {}) {
   const file = JSON.parse(JSON.stringify(raw));
   const warn = (key, why) => { try { logFn('[config] ' + key + ' ' + why + '，使用代码默认值'); } catch {} };
@@ -692,7 +707,14 @@ function validateConfigInputV2(raw, logFn = () => {}) {
   const boolPaths = ['allowAllWhenEmpty','dsh.allowRemote','dsh.skipReasoningEffort','social.enabled','social.burstEnabled','social.proactiveEnabled','social.activeDurationEnabled','socialV2.enabled','socialV2.voice.enabled','socialV2.voice.allowAbsolutePath','socialV2.voice.autoReadback','socialV2.vision.enabled','socialV2.asr.enabled','socialV2.sticker.enabled','socialV2.sticker.collect.enabled','socialV2.wake.recommendedAtMention','socialV2.wake.recommendedNameMention','socialV2.wake.recommendedQuestion','socialV2.wake.recommendedPoke','contextSlim.enabled','gsv.enabled','weizhu.enabled','security.interceptNotify'];
   for (const key of boolPaths) { const v = get(key); if (v !== undefined && typeof v !== 'boolean') { warn(key, '类型错误（应为布尔值）'); drop(key); } }
   const numberRules = [['consolePort',1,65535,true],['sendDelayMs',0,2147483647,false],['questionTimeoutMs',1,2147483647,false],['social.triggerProbability',0,1,false],['social.maxReplyChars',1,10000,true],['socialV2.wake.batchWindowMs',0,600000,false],['socialV2.send.maxMessageChars',1,10000,true],['socialV2.voice.maxSeconds',1,3600,false],['socialV2.voice.maxBytes',1024,104857600,true],['socialV2.sticker.collect.maxPerMinute',0,1000,true],['socialV2.sticker.collect.maxPerHour',0,10000,true],['socialV2.media.maxBytes',1024,104857600,true],['socialV2.media.maxPixels',10000,200000000,true],['socialV2.media.maxCount',1,20,true],['socialV2.memoryChain.checkMinutes',1,1440,false],['socialV2.memoryChain.archiveDays',1,3650,false],['contextSlim.everyHours',1,720,false],['contextSlim.maxHistoryTokens',1000,2000000,true]];
-  for (const [key,min,max,integer] of numberRules) { const v = get(key); if (v === undefined) continue; if (typeof v !== 'number' || !Number.isFinite(v) || (integer && !Number.isInteger(v)) || v < min || v > max) { warn(key, '数值无效或超出范围'); drop(key); } }
+  // 2026-12-10：slang.extractMinMessages 原先没有任何数字规则，启动期收到
+  // "abc" / true / 3.5 / 20000 都会原样留在 file 里，再由读取点用另一套换算解释。
+  // 这一条**只追加给启动期**，不动共享的 CFG_WHITELIST_NUMBER_RULES：
+  // 后者同时供 /api/config/describe 报 type/min/max 和 apply 的 validateOnePath 使用，
+  // 把它塞进去会连带改变「这个键是否被登记」的对外呈现与在线校验面。
+  // 本次不改变热更权限：extractMinMessages 仍不在 HOT_APPLYABLE_KEYS 里。
+  const startupNumberRules = [...numberRules, ['slang.extractMinMessages', 1, 10000, true]];
+  for (const [key,min,max,integer] of startupNumberRules) { const v = get(key); if (v === undefined) continue; if (typeof v !== 'number' || !Number.isFinite(v) || (integer && !Number.isInteger(v)) || v < min || v > max) { warn(key, '数值无效或超出范围'); drop(key); } }
   const arrayPaths = ['social.mustReplyKeywords','socialV2.wake.recommendedKeywords','socialV2.fastReply.fallbackChain'];
   for (const key of arrayPaths) { const v = get(key); if (v !== undefined && !Array.isArray(v)) { warn(key, '类型错误（应为数组）'); drop(key); } }
   const stringPaths = ['dsh.baseUrl','dsh.provider','dsh.model','snowluma.wsUrl','snowluma.httpUrl','sessionCwd','agentPreset','workspaceTitle','ackMessage','socialV2.voice.ttsUrl','socialV2.vision.baseUrl','socialV2.asr.baseUrl','webSearch.baseURL','socialV2.fastReply.baseUrl'];
@@ -3599,7 +3621,7 @@ try {
     // 17:24:20 手动触发时该群只有 8 条，12 分钟后攒到 22 条却因 3 天冷却进不去。
     // 这是一次性的 3 天沉默，与「黑话学习不尽人意」直接相关。
     const messages = slangWindows.get(key) ?? [];
-    const min = Math.max(1, Number(cfg.slang?.extractMinMessages ?? 50));
+    const min = slangExtractMinMessages(cfg.slang?.extractMinMessages);
     if (messages.length < min) {
       log('[slang] ' + key + ' 窗口只有 ' + messages.length + ' 条（阈值 ' + min + '），本轮不消耗冷却');
       return;
@@ -3956,7 +3978,7 @@ try {
     const last = slangExtractionCooldowns.get(key) ?? 0;
     if (Date.now() - last < cooldown) return;
     const messages = slangWindows.get(key) ?? [];
-    const min = Math.max(1, Number(cfg.slang?.extractMinMessages ?? 50));
+    const min = slangExtractMinMessages(cfg.slang?.extractMinMessages);
     if (messages.length < min) return;
     slangExtractionCooldowns.set(key, Date.now());
     queueSlangTask(() => runSlangExtraction(key));
@@ -5313,7 +5335,91 @@ try {
       if (a && b && typeof a === 'object') return JSON.stringify(a) === JSON.stringify(b);
       return false;
     }
-    const server = http.createServer(async (req, res) => {
+
+    // ══ 配置接口请求日志（2026-12-10）══════════════════════════════════════
+    // 为什么需要：配置接口此前只在成功路径上 log 一行「已应用 N 个键」，
+    // 失败（400 有 problems / 500 抛异常 / 客户端中途断开）全部静默。
+    // 用户报「改了没生效」时，日志里查不到任何一次失败的调用记录。
+    // 这里按请求记：路由、请求号、状态码、耗时、problems 条数、拒绝原因类别。
+    // 刻意不记的东西：
+    //   · 不记 client 地址 —— 只有回环地址能进来，区分不了操作者；
+    //   · 不记 token 前缀 —— 既泄漏凭据信息又证明不了身份；
+    //   · 不记 problems[] 原文 —— 其中的 key 与 why 由调用方拼装，无法保证不含用户值。
+    const configLogRoutes = new Map([
+      ['/api/config/describe', 'describe'],
+      ['/api/config/apply', 'apply'],
+      ['/api/config/test', 'test'],
+      ['/api/config/dropped', 'dropped'],
+      ['/api/services/status', 'services']
+    ]);
+    const configLogReasons = new Set(['not_hot_applyable', 'forbidden']);
+    const configLogState = new WeakMap();
+    let configLogRequestId = 0;
+
+    function noteConfigProblems(res, problems) {
+      const reqLog = configLogState.get(res);
+      if (reqLog && Array.isArray(problems)) reqLog.problems = problems.length;
+    }
+    function noteConfigReject(res, reason) {
+      const reqLog = configLogState.get(res);
+      if (reqLog && configLogReasons.has(reason)) reqLog.reasons.add(reason);
+    }
+    function recordConfigException(res, err) {
+      const reqLog = configLogState.get(res);
+      if (!reqLog || reqLog.exceptionLogged) return;
+      reqLog.exceptionLogged = true;
+      const type = err instanceof ReferenceError ? 'ReferenceError'
+        : err instanceof TypeError ? 'TypeError'
+        : err instanceof SyntaxError ? 'SyntaxError'
+        : err instanceof Error ? 'Error' : 'NonError';
+      log(`[config] ERROR route=${reqLog.route} id=${reqLog.id} event=exception type=${type}`);
+    }
+    // 只包配置路由：非配置请求原样交给 handler，不额外挂监听器、不做任何记录，
+    // 保证这次改动对主流量（消息收发/控制台其它接口）零影响。
+    function withConfigRequestLog(handler) {
+      return function configRequestListener(req, res) {
+        const pathname = (req.url ?? '').split('?', 1)[0];
+        if (!pathname.startsWith('/api/config/') && pathname !== '/api/services/status') {
+          return handler.call(this, req, res);
+        }
+        // 名字用 reqLog 而不是 state：模块级另有一个 `let state`（QQ会话↔DSH会话映射，
+        // 会落盘），同名会让人误以为这里是会话状态，也会给 TDZ 扫描添一条「同名遮蔽」噪音。
+        const reqLog = {
+          route: configLogRoutes.get(pathname) ?? 'other',
+          id: ++configLogRequestId,
+          start: process.hrtime.bigint(),
+          reasons: new Set()
+        };
+        configLogState.set(res, reqLog);
+        let resultLogged = false;
+        function recordResult(aborted) {
+          if (resultLogged) return;
+          resultLogged = true;
+          const status = res.headersSent ? res.statusCode : 0;
+          const level = status >= 500 ? 'ERROR' : (aborted || status >= 400 ? 'WARN' : 'INFO');
+          const ms = (process.hrtime.bigint() - reqLog.start) / 1_000_000n;
+          const problems = reqLog.problems === undefined ? '' : ` problems=${reqLog.problems}`;
+          const reasons = reqLog.reasons.size ? ` reasons=${[...reqLog.reasons].join(',')}` : '';
+          log(`[config] ${level} route=${reqLog.route} id=${reqLog.id} status=${status || '-'} ms=${ms}${aborted ? ' aborted=1' : ''}${problems}${reasons}`);
+        }
+        // finish 与 close 都会到；用 resultLogged 去重，先到的那个定稿。
+        res.once('finish', () => recordResult(false));
+        res.once('close', () => recordResult(!res.writableFinished));
+        const onError = (err) => {
+          recordConfigException(res, err);
+          if (res.destroyed || res.writableEnded) return;
+          if (res.headersSent) { res.destroy(); return; }
+          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end('{"ok":false,"error":"Internal Server Error"}');
+        };
+        try {
+          return Promise.resolve(handler.call(this, req, res)).catch(onError);
+        } catch (err) { onError(err); }
+      };
+    }
+    // ══ 配置接口请求日志 结束 ═══════════════════════════════════════════════
+
+    const server = http.createServer(withConfigRequestLog(async (req, res) => {
       let url;
       try { url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`); }
       catch {
@@ -5600,6 +5706,39 @@ try {
             }
           };
           walk(file, '');
+          // ── 2026-12-10：diffFromDisk 的三类误读要分开报 ────────────────────────
+          // 线上实测（GET /api/config/describe，359 条 entry，diffFromDisk=24）：
+          //   5 条是「键序不同、值完全相同」（snowluma / social / socialV2 / socialV2.tools /
+          //     socialV2.voice）—— JSON.stringify 把对象键序当差异，纯假阳性。
+          //   12 条是「磁盘有、cfg 里这个路径不存在」（coin.* / superagentDispatch.* /
+          //     watchdog.alertVoiceOffline / webSearch.max*）—— 这些不是漂移，
+          //     是「该槽的配置根本不经过 cfg」。
+          //   7 条是真差异（allow.groups 数字 vs 字符串、dsh、webSearch.*）。
+          // 一个布尔字段同时表达这三件事，看的人必然误读成「配置漂移」。
+          //
+          // 判定「该槽自读磁盘」用的是一张显式清单，不是猜：webSearch 的消费者是
+          // web-search.js 的 loadSearchConfig(root)，它自己 fs.readFileSync(config.json)，
+          // 与 bridge 的 cfg 完全无关（cfg 对象里也没有 webSearch 段）。coin 段同理
+          // —— 20323 行 `cfg.coin ?? {}` 永远拿到空对象，说明 coin 压根没进 cfg。
+          const MODULE_READ_ROOTS = ['webSearch', 'coin'];
+          // 深度相等判定：数组按元素、对象按「同键同值」，不吃键序。
+          // 原来的 JSON.stringify 对比会把 {a:1,b:2} 与 {b:2,a:1} 判成不同 ——
+          // 这就是那 5 条 order-only 假阳性的来源。
+          // 提到循环外只建一次：describe 一次要遍历 359 条，每条都重建闭包是白费。
+          const deepEqDescribeV2 = (x, y) => {
+            if (x === y) return true;
+            if (typeof x === 'number' && typeof y === 'number') return Number.isNaN(x) && Number.isNaN(y);
+            if (!x || !y || typeof x !== 'object' || typeof y !== 'object') return false;
+            const ax = Array.isArray(x), ay = Array.isArray(y);
+            if (ax !== ay) return false;
+            const kx = Object.keys(x), ky = Object.keys(y);
+            if (kx.length !== ky.length) return false;
+            for (const k of kx) {
+              if (!Object.prototype.hasOwnProperty.call(y, k)) return false;
+              if (!deepEqDescribeV2(x[k], y[k])) return false;
+            }
+            return true;
+          };
           const entries = [];
           for (const [p, meta] of knownPaths) {
             const cur = cfgGetPath(file, p);
@@ -5612,6 +5751,19 @@ try {
             const eff = cfgGetPath(cfg, p);
             const diskRed = redactForDescribe(p, cur);
             const effRed = redactForDescribe(p, eff);
+            const orderSame = JSON.stringify(diskRed) === JSON.stringify(effRed);
+            const reallyDiff = !deepEqDescribeV2(diskRed, effRed);
+            const moduleRead = MODULE_READ_ROOTS.some((r) => p === r || p.startsWith(r + '.'));
+            // diffKind 的取值与含义（前端据此分组，不要再用布尔一刀切）：
+            //   null          —— 磁盘与内存一致，无需提示
+            //   'order-only'  —— 语义一致、只是键序不同；diffFromDisk 为 false，仅作诊断
+            //   'module-read' —— 该槽由模块自读 config.json，cfg 里没有它；「不一致」不代表漂移
+            //   'not-in-cfg'  —— 磁盘有值、cfg 里没这个路径，且不在自读清单里；这才是可疑配置
+            //   'value-changed'—— 真差异：磁盘值与进程内生效值不同（可能需重启）
+            const diffKind = !reallyDiff ? (orderSame ? null : 'order-only')
+              : moduleRead ? 'module-read'
+              : (cur !== undefined && eff === undefined) ? 'not-in-cfg'
+              : 'value-changed';
             const item = {
               key: p,
               type: meta.type,
@@ -5619,7 +5771,11 @@ try {
               value: diskRed,
               effective: effRed,
               effectivePresent: eff !== undefined,
-              diffFromDisk: JSON.stringify(diskRed) !== JSON.stringify(effRed),
+              // diffFromDisk 的语义保持原样（磁盘值 vs 进程内生效值不同），但改用深度比较：
+              // 键序假阳性不再让它变 true。新增两字段供区分，旧前端读布尔仍然只有真差异会亮。
+              diffFromDisk: reallyDiff,
+              diffKind,
+              configSource: moduleRead ? 'module' : eff !== undefined ? 'cfg' : 'unknown',
               unrecognized: !!meta.unrecognized,
               dropped: markDropped(p),
               restartOnly: RESTART_ONLY_KEYS.has(p),
@@ -5640,11 +5796,17 @@ try {
               unrecognized: entries.filter((e) => e.unrecognized).length,
               dropped: entries.filter((e) => e.dropped).length,
               diffFromDisk: entries.filter((e) => e.diffFromDisk).length,
+              // 2026-12-10：把「真差异」和两类假阳性分开计数，一眼能看出
+              // 24 条 diff 里有几条其实是键序、几条是自读模块。
+              orderOnly: entries.filter((e) => e.diffKind === 'order-only').length,
+              moduleRead: entries.filter((e) => e.diffKind === 'module-read').length,
+              notInCfg: entries.filter((e) => e.diffKind === 'not-in-cfg').length,
+              valueChanged: entries.filter((e) => e.diffKind === 'value-changed').length,
               restartOnly: entries.filter((e) => e.restartOnly).length,
               forbidden: entries.filter((e) => e.forbidden).length,
               sensitive: entries.filter((e) => e.value && e.value.kind === 'masked').length
             },
-            note: 'value 是磁盘上的值，effective 是当前进程里真正生效的值；两者不一致表示需重启才会按新值运行',
+            note: 'value 是磁盘上的值，effective 是当前进程里真正生效的值；diffKind=value-changed 才是「需重启才按新值跑」。module-read 表示该段由模块自己读盘、不在 cfg 里，not-in-cfg 表示磁盘有键但没有任何代码读它，order-only 只是键序不同（语义一致）。',
             entries
           });
           return;
@@ -5670,12 +5832,13 @@ try {
             const meta = knownPaths.get(p);
             if (!meta) { problems.push({ key: p, why: '不在白名单内，apply 时会被丢弃（这正是"改了却不生效"的原因）' }); continue; }
             const fr = forbiddenReason(p);
-            if (fr) { problems.push({ key: p, why: fr }); continue; }
+            if (fr) { noteConfigReject(res, 'forbidden'); problems.push({ key: p, why: fr }); continue; }
             const chk = validateOnePath(p, meta, v);
             if (!chk.ok) { problems.push({ key: p, why: chk.why }); continue; }
             if (RESTART_ONLY_KEYS.has(p)) { problems.push({ key: p, why: '需重启才生效，不接受在线应用' }); continue; }
             // 未登记为可热更的键：写盘可以，但不承诺「已生效」，一律按需重启处理
             if (!HOT_APPLYABLE_KEYS.has(p)) {
+              noteConfigReject(res, 'not_hot_applyable');
               problems.push({ key: p, why: '未登记为可热更键（写盘会生效，但当前进程仍用旧值），请重启后生效' });
               continue;
             }
@@ -5696,6 +5859,7 @@ try {
           // `if (res.ok) 认为补丁合法` 时，在 test 上会把「校验失败」读成「通过」。
           // 现在两边一致：problems 非空就 400。信息不减少，problems/preview 照常完整返回。
           const okTest = problems.length === 0;
+          if (!okTest) noteConfigProblems(res, problems);
           sendJson({ ok: okTest, problems, preview, patchPaths: Object.keys(flat) }, okTest ? 200 : 400);
           return;
         }
@@ -5719,15 +5883,16 @@ try {
             const meta = knownPaths.get(p);
             if (!meta) { problems.push({ key: p, why: '不在白名单内' }); continue; }
             const fr = forbiddenReason(p);
-            if (fr) { problems.push({ key: p, why: fr }); continue; }
+            if (fr) { noteConfigReject(res, 'forbidden'); problems.push({ key: p, why: fr }); continue; }
             const chk = validateOnePath(p, meta, v);
             if (!chk.ok) { problems.push({ key: p, why: chk.why }); continue; }
             if (RESTART_ONLY_KEYS.has(p)) { problems.push({ key: p, why: '需重启才生效（consolePort/snowluma.wsUrl/httpUrl/sessionCwd），拒绝在线应用' }); continue; }
-            if (!HOT_APPLYABLE_KEYS.has(p)) { problems.push({ key: p, why: '未登记为可热更键，拒绝在线应用（请改配置文件后重启）' }); continue; }
+            if (!HOT_APPLYABLE_KEYS.has(p)) { noteConfigReject(res, 'not_hot_applyable'); problems.push({ key: p, why: '未登记为可热更键，拒绝在线应用（请改配置文件后重启）' }); continue; }
             cfgSetPath(file, p, v);
             applied.push(p);
           }
           if (problems.length) {
+            noteConfigProblems(res, problems);
             sendJson({ ok: false, problems, applied: [], note: '有校验失败的键，整批未写入' }, 400);
             return;
           }
@@ -9931,9 +10096,10 @@ try {
         sendJson({ ok: false, error: 'not found' }, 404);
       } catch (error) {
         const status = Number(error?.statusCode) || 500;
+        recordConfigException(res, error);
         sendJson({ ok: false, error: error?.message ?? String(error) }, status);
       }
-    });
+    }));
     server.listen(port, '127.0.0.1', () => {
       consoleListening = true;
       log('[obs] kind=boot selftest=' + (snowTokenSelftestOk ? 'ok' : 'warn') + ' port=' + port + ' port3100=' + Number(port === 3100) + ' pid=' + process.pid + ' at=' + Date.now());
@@ -17644,6 +17810,57 @@ function placeOfAgendaV2(text) {
   if (/账本|账面|记账/.test(t)) return '吧台后面';
   return '吧台';
 }
+// ── 2026-12-10：议程销账判据（替换 3 字滑窗）──────────────────────────────
+// 旧实现：条目切 3 字滑窗，任一窗口出现在发言里就算做完。
+// 实测为什么不行（tmp/agenda-match-exp.cjs）：
+//   条目「整理书架」+ 发言「我今天把书架整理了一下」→ 窗口只有「整理」「书架」
+//   「整」对不上：t.slice(j,j+3) 取的是「整理书」「理书架」，「整理书」不在发言里。
+//   而「书架整理」这种语序在中文里是常态，滑窗天生对不上语序变化。
+// 为什么不是「去虚词后逐个实词查」：中文没有可用的分词边界。
+//   「把昨晚剩下的杯子洗完，吧台擦一遍」去虚词后只能切出「杯子洗」「吧台擦」，
+//   「杯子洗」在「杯子也洗好了」里依然不存在 —— 换汤不换药。
+// 采用的判据：字符 bigram 命中数 >= 2，且否定窗口不命中。
+//   实测（tmp/agenda-judge-v2.cjs）：正例 6/7、负例 0/9 误判、
+//   42 条真实条目 × 10 条无关发言 = 420 组，误销账 0 组。
+// 为什么必须是 >=2 而不是 >=1：「我把书架弄倒了」「书架上那本书真好看」
+//   都只命中「书架」一个 bigram，>=2 正好挡住；而真正做完的话必然同时命中
+//   「整理」+「书架」两个。
+const AG_NEG_V2 = ['没', '不', '别', '未', '甭', '懒得', '忘了', '忘记', '取消', '算了'];
+function agNormV2(s) {
+  return String(s == null ? '' : s).replace(/[，。、；：！？\s·—…"“”‘’()（）\[\]]/g, '');
+}
+function agBigramsV2(s) {
+  const t = agNormV2(s);
+  const out = [];
+  for (let i = 0; i + 2 <= t.length; i += 1) out.push(t.slice(i, i + 2));
+  return out;
+}
+// 返回 { done, hit, negated }；done 只在「命中 >= 2 且无否定」时为 true。
+function agendaDoneV2(itemText, saidText) {
+  const u = agNormV2(saidText);
+  if (!u) return { done: false, hit: [], negated: false };
+  const hit = [];
+  for (const b of agBigramsV2(itemText)) if (u.includes(b) && !hit.includes(b)) hit.push(b);
+  if (hit.length < 2) return { done: false, hit, negated: false };
+  // 否定拦截：命中片段前 5 字 / 后 4 字窗口内出现否定词 ⇒ 判为「没做」。
+  // 前窗口挡「我没把书架整理好」「还没整理书架」，
+  // 后窗口挡「那两款我没动」「那个配方我还没试」。
+  // 这里**不做「条目自带否定词就豁免」**：试过豁免版本，会让
+  // 「冰块不够，等会儿再说」「走廊灯坏了，我没修」被当成做完 —— 因为条目里那个
+  // 「不够」「还没修」和发言里那个「不」「没」在字符串层面是同一个词，豁免等于放行。
+  // 代价：条目自带否定词的 10 条，如果在发言里原样念一遍条目，会被自己的否定词挡住。
+  // 但那本来就不是「做完了」的说法；她真做完时说的是「补上了」「算完了」，不带否定词。
+  // 取舍理由：误销账 = 她以为做完了、不再提（错且不可见）；漏销账 = 下一轮还会再提一次（可见、可修）。
+  let negated = false;
+  for (const b of hit) {
+    const at = u.indexOf(b);
+    if (at < 0) continue;
+    const before = u.slice(Math.max(0, at - 5), at);
+    const after = u.slice(at + b.length, at + b.length + 4);
+    if (AG_NEG_V2.some((w) => before.includes(w)) || AG_NEG_V2.some((w) => after.includes(w))) { negated = true; break; }
+  }
+  return { done: !negated, hit, negated };
+}
 // 2026-11-25：fast-agenda 每时段只建一条、之后固定不变（pickOne 只在初始化跑一次），
 // 划掉就空、不划就永远同一句。这里在 bridge.js 侧按池子推进，不动原文件。
 // 一件事挂 90 分钟再换；期间重复注入时，她已经提过就不再注入，同一地点也不反复报。
@@ -17688,9 +17905,14 @@ function agendaLineRotatingV2(st, withPlace) {
       idx = pick;
       at = now;
     } else {
-      const core = String(pool[idx] || '').replace(/[，。、；：！？\s]/g, '');
-      const kw = core.slice(0, 4);
-      if (kw.length >= 4 && recentSelf.replace(/[，。、；：！？\s]/g, '').includes(kw)) return '';
+      // 2026-12-10：同一条约目的第二处匹配也要换判据 —— 原来取条目前 4 字做子串比对，
+      // 「整理书架」取到「整理书架」四字，她说「书架整理好了」照样对不上，于是同一件事
+      // 被反复注入。这里换成 bigram>=2：语序变了也能认出「已经提过」。
+      // 与销账判据的区别：这里**不看否定**（「我没整理书架」也算提过话题，同样该抑制注入），
+      // 也不写任何状态，只决定这一轮要不要再注入。
+      const selfText = recentSelf.replace(/[，。、；：！？\s]/g, '');
+      const repeatHit = agBigramsV2(String(pool[idx] || '')).filter((b) => selfText.includes(b));
+      if (repeatHit.length >= 2) return '';
     }
     const text = String(pool[idx] || '').trim();
     const place = placeOfAgendaV2(text);
@@ -18776,12 +18998,20 @@ function explicitlyAddressedV2(key, reason) {
       if (agMatch) {
         for (const item of agMatch[1].split('；')) {
           const t = String(item || '').trim();
+          // 2026-12-10：长度门槛从 4 保留（实测 42 条最短 6 字，本就不触发；
+          // 它挡的是未来可能出现的 1-3 字残条，那些条目连一个 bigram 都凑不出，
+          // 留着当保险，不删。）
           if (t.length < 4) continue;
-          let hit = false;
-          for (let j = 0; j + 3 <= t.length && !hit; j += 1) if (agJoined.includes(t.slice(j, j + 3))) hit = true;
-          if (hit) {
+          // 2026-12-10：判据换成 agendaDoneV2（bigram>=2 + 否定窗口），不再用 3 字滑窗。
+          // 3 字滑窗对语序变化天然失效：「整理书架」vs「把书架整理了一下」一个窗口都对不上。
+          const agJudge = agendaDoneV2(t, agJoined);
+          if (agJudge.done) {
             markAgendaDone(path.join(ROOT, 'state'), t);
-            log('[fast] ' + key + ' 议程销账：' + t.slice(0, 40));
+            log('[fast] ' + key + ' 议程销账：' + t.slice(0, 40) + '（命中 ' + agJudge.hit.slice(0, 4).join('/') + '）');
+          } else if (agJudge.hit.length >= 2 && agJudge.negated) {
+            // 有 2 个以上片段命中但被否定词挡住 —— 这是最容易被误读成 bug 的一类，
+            // 必须留痕，否则下次又会被当成「销账没生效」。
+            log('[fast] ' + key + ' 议程未销账（否定语境）：' + t.slice(0, 40));
           }
         }
       }

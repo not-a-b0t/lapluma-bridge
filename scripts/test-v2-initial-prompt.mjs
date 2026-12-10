@@ -255,19 +255,36 @@ await test('手动唤醒在会话未 bootstrap 时必须走 bootstrap（否则�
 
 // ── 8. 端到端：真实进线消息 → bootstrap 唤醒 → 投递的 prompt 带环境说明 ────────
 await test('端到端：群消息进线触发的首次唤醒，投递给 DSH 的 prompt 带初始提示词', async () => {
-  const h = await bridgeHarness({ config: { socialV2: { wake: { batchWindowMs: 1000 } } } });
+  // 2026-12-04：bridge.js 13531 行 —— 非受保护群的消息走到唤醒判定后还要过
+  // needsAgentV2(event)，普通 @ 会被快速通道接走，根本不会投递 DSH prompt。
+  // 这条用例要的是「进线消息 → bootstrap → 投递带初始提示词」，用 guard 保护群最贴近真实路径。
+  const h = await bridgeHarness({
+    config: {
+      allow: { private: ['123'], groups: ['456', '939242479'] },
+      socialV2: { wake: { batchWindowMs: 1000 } },
+    },
+  });
   try {
     h.setMode('reserved2');
-    h.setInitialPrompt('group:456', ENV_TEXT);
+    h.setInitialPrompt('group:939242479', ENV_TEXT);
+    // 2026-11-24：bridge.js 第 16361 行起，「只有真触发才唤醒」——bootstrap 也必须由
+    // @ / 名字 / 关键词 / 概率背书，无关的普通群消息不再点火（2026-11-17 的有意设计，
+    // 省 token 也省得对无关发言搭话）。所以端到端用例必须发一条**真的会触发**的消息，
+    // 否则断言测的其实是「普通消息应该唤醒」，那与设计相反。
     const event = {
       self_id: 999,
       user_id: 123,
       message_id: 4242,
-      message: [{ type: 'text', data: { text: '大家好' } }],
-      raw_message: '大家好',
+      // 用明确的 @ 段（qq=self_id）而不是靠名字关键词表：关键词表可能被
+      // 别名配置/前序测试影响，偶发不命中会让这条端到端用例变成 flaky。
+      // 2026-12-04：@ 之后还会被快速通道分流 —— 普通闲聊压根不唤醒 DSH，而这条用例
+      // 要测的是「bootstrap 唤醒投递的 prompt 带初始提示词」，所以措辞必须显式要求满血
+      // （fastReplyDecisionV2 命中「认真回答」才会返回 'agent'）。
+      message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: ' 认真回答一下大家最近在聊什么' } }],
+      raw_message: '[CQ:at,qq=999] 认真回答一下大家最近在聊什么',
       sender: { nickname: '测试群友', card: '测试群友' }
     };
-    await h.handleIncoming('group', '456', event, h.cfg);
+    await h.handleIncoming('group', '939242479', event, h.cfg);
     for (let i = 0; i < 100 && !h.calls.prompts.length; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(h.calls.prompts.length, 1, '首条消息应触发恰好一次 bootstrap 唤醒');
     const delivered = h.calls.prompts[0].content.map((c) => String(c?.text ?? '')).join('\n');
@@ -275,8 +292,8 @@ await test('端到端：群消息进线触发的首次唤醒，投递给 DSH 的
     assert.ok(delivered.includes(ENV_TEXT), 'bootstrap prompt 必须带操作者预写的环境说明');
 
     // 第二条消息（非首次唤醒）不得再注入
-    const second = { ...event, message_id: 4243, message: [{ type: 'text', data: { text: '有没有人在' } }], raw_message: '有没有人在' };
-    await h.handleIncoming('group', '456', second, h.cfg);
+    const second = { ...event, message_id: 4243, message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: ' 再认真说说有没有人在' } }], raw_message: '[CQ:at,qq=999] 再认真说说有没有人在' };
+    await h.handleIncoming('group', '939242479', second, h.cfg);
     for (let i = 0; i < 100 && h.calls.prompts.length < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
     if (h.calls.prompts.length >= 2) {
       const text2 = h.calls.prompts[1].content.map((c) => String(c?.text ?? '')).join('\n');

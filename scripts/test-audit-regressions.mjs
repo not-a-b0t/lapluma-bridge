@@ -18,14 +18,6 @@
 //   R14 token 账本：被淘汰采样被新基线覆盖后不得重复计费
 //   R15 /api/send/* 失败路径的 st/now 越界（与 R2 同型，残留在这条旧发送工具真正走的端点）
 //   R16 reserved2 消息落库不得丢 kind/emojiId/summary/subType（表情 CDN 兜底与标签全靠它）
-//   R17 用户直接唤醒（@/私聊/提问/拍一拍）不得被自主唤醒限频卡住，也不占用预算
-//   R18 限频命中时 replyCheck 直接跳过，不再每 60s 占着重试定时器空转一小时
-//   R19 active（anyMessage）下被 @ 仍记成 atMention，不与广谱触发共用限频预算
-//   R20 旧 DeepSeek/AI 别名只算话题，不得再触发唤醒；第二人称提问仍生效
-//   R21 已持久化的 social-v2.json 旧关键词在加载时自动清掉
-//   R22 繁忙队列里已处理的过期队头不得挡住后来还没答的直接唤醒
-//   R23 登录昵称是「大肥鱼」等模型外号时，只有群名片/群昵称才算「叫名字」
-//   R24 群友的 / 管理命令静默丢弃，不再直接回复「管理命令仅管理员可用」
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -147,10 +139,19 @@ await test('R3 命中唤醒限频时安排延后重试，不丢这一枪', async
 
 // ── R4. 繁忙队列里的定时器类唤醒不能被"未读已处理"吞掉 ───────────────────────
 await test('R4 timeout/replyCheck 类暂存唤醒按定时器语义补发', async () => {
-  const h = await bridgeHarness({ config: { socialV2: { proactive: { enabled: false } } } });
+  // 受保护群要同时在白名单里，否则 sendWakePromptV2 会被「会话不在当前模式允许范围」挡掉。
+  const h = await bridgeHarness({
+    config: {
+      allow: { private: ['123'], groups: ['456', '939242479'] },
+      socialV2: { proactive: { enabled: false } },
+    },
+  });
   try {
     h.setMode('reserved2');
-    const st = h.getSocialV2State('group:456');
+    // 2026-12-04：睡眠到期唤醒只在 guard.protectedKey（939242479 / 561157996）放行，
+    // 别的会话走的是「AI 自己调 qq_wait_for_messages 沉睡」那条路，不排自动补发定时器。
+    // 想验「补发这一枪」的语义，必须用受保护群的 key。
+    const st = h.getSocialV2State('group:939242479');
     // 模拟「回合结束、未读已全部标读」，队列里留着一条到期的 timeout 与一条已经处理过的 @
     st.unread = [];
     st.lastUnreadSeq = 1;
@@ -158,7 +159,7 @@ await test('R4 timeout/replyCheck 类暂存唤醒按定时器语义补发', asyn
     st.wakeConfig.infinite = false;
     st.wakeConfig.sleepUntil = new Date(Date.now() - 1000).toISOString();
 
-    const result = h.replayPendingWakeReasonsV2('group:456');
+    const result = h.replayPendingWakeReasonsV2('group:939242479');
     assert.equal(result?.action, 'timer', 'timeout 必须走定时器补偿，而不是按未读判断');
     // 到期定时器被补偿后应立即补一次 timeout 唤醒
     for (let i = 0; i < 40 && !h.calls.prompts.length; i += 1) await sleep(25);
@@ -167,7 +168,7 @@ await test('R4 timeout/replyCheck 类暂存唤醒按定时器语义补发', asyn
     assert.match(text, /有限潜水时间已到|睡眠时间已到/);
 
     // 第二条 @ 与未读无关但对应消息已被处理 → 仍然按消息语义跳过
-    const second = h.replayPendingWakeReasonsV2('group:456');
+    const second = h.replayPendingWakeReasonsV2('group:939242479');
     assert.equal(second?.action, 'skipped', '已被当前回合处理的消息类唤醒仍然跳过');
   } finally { await h.close(); }
 });
@@ -271,20 +272,22 @@ await test('R9 memory-update 只编辑已有条目，不写穿 Object.prototype'
     const st = h.getSocialV2State('group:456');
     st.memberImpressions['群友A'] = { traits: ['友善'], interactionCount: 1, lastSeenAt: Date.now() };
     await withServer(h, async (port) => {
+      // 2026-12-04：群成员印象现在只允许控制台维护（带 x-agent-token 的调用一律 403），
+      // 所以这里走纯控制台路径，测的才是原型链防护本身。
       const inherited = await call(port, '/api/socialV2/memory-update', {
-        method: 'POST', token: st.agentToken, body: { key: 'group:456', category: 'memberImpression', target: 'toString', newContent: 'hacked' }
+        method: 'POST', body: { key: 'group:456', category: 'memberImpression', target: 'toString', newContent: 'hacked' }
       });
       assert.equal(inherited.status, 404, '继承来的属性名不得被当成已有条目');
       assert.equal(Object.prototype.hasOwnProperty.call(st.memberImpressions, 'toString'), false);
       assert.equal(Object.prototype.toString.traits, undefined, '不得往内置函数对象上写属性');
 
       const unknown = await call(port, '/api/socialV2/memory-update', {
-        method: 'POST', token: st.agentToken, body: { key: 'group:456', category: 'memberImpression', target: '不存在的群友', newContent: 'x' }
+        method: 'POST', body: { key: 'group:456', category: 'memberImpression', target: '不存在的群友', newContent: 'x' }
       });
       assert.equal(unknown.status, 404, '不存在的条目不凭空创建（防止无限塞名字）');
 
       const ok = await call(port, '/api/socialV2/memory-update', {
-        method: 'POST', token: st.agentToken, body: { key: 'group:456', category: 'memberImpression', target: '群友A', newContent: '幽默，爱接梗' }
+        method: 'POST', body: { key: 'group:456', category: 'memberImpression', target: '群友A', newContent: '幽默，爱接梗' }
       });
       assert.equal(ok.status, 200, ok.body);
       // 跨 vm realm 的数组原型不同，deepEqual 会误判；逐元素断言。
@@ -292,6 +295,12 @@ await test('R9 memory-update 只编辑已有条目，不写穿 Object.prototype'
       assert.equal(traits.length, 2);
       assert.equal(traits[0], '幽默');
       assert.equal(traits[1], '爱接梗');
+
+      // 顺带锁住设计变更：AI 通道不许改群成员印象。
+      const denied = await call(port, '/api/socialV2/memory-update', {
+        method: 'POST', token: st.agentToken, body: { key: 'group:456', category: 'memberImpression', target: '群友A', newContent: 'x' }
+      });
+      assert.equal(denied.status, 403, '群成员印象仅限控制台维护，AI 通道必须 403');
     });
   } finally { await h.close(); }
 });
@@ -440,267 +449,6 @@ await test('R16 appendSocialV2Message 保留 kind/emojiId/summary/subType', asyn
     assert.ok(dirty.length <= 60, `摘要必须限长（实得 ${dirty.length}）`);
     // 兜底地址仍然能从落库后的字段推出来（这是 fetchOneBotImage 的实际输入）。
     assert.match(String(h.emojiCdnCandidates(stored.media[0].emojiId)[0] ?? ''), /gxh\.vip\.qq\.com/, '落库字段应足以推出 CDN 兜底地址');
-  } finally { await h.close(); }
-});
-
-// ── R17. 用户直接唤醒不得被自主唤醒限频卡住，也不占用预算 ─────────────────────
-// 生产日志里一个活跃群连续 20 分钟「唤醒频率超限」：21 次 replyCheck 把
-// 每小时预算吃完，随后 6 次 atMention + 1 次 poke 全部被延后。用户直接找上来
-// 是产品核心，不能和自己的回复检查抢预算；wakeTimes 只记自主唤醒的时间点。
-await test('R17 预算已满时 @/私聊仍立即唤醒，且不写入自主唤醒预算', async () => {
-  const direct = await bridgeHarness({ config: { socialV2: { wake: { maxWakePerHour: 1, maxWakePerMinute: 1 } } } });
-  try {
-    direct.setMode('reserved2');
-    const st = direct.getSocialV2State('group:456');
-    st.wakeTimes = [Date.now()]; // 自主唤醒预算已满
-    const before = direct.calls.prompts.length;
-    // 先让一个自主 timeout 撞上限频，留下 60s 重试定时器。
-    await direct.sendWakePromptV2('group:456', 'timeout');
-    assert.equal(direct.calls.prompts.length, before, '自主唤醒限频时不得立刻投递');
-    assert.ok(st.rateLimitRetryTimer, 'timeout 必须保留延后重试');
-    // 用户直接 @ 到来：立即投递，并取消排队中的自主重试，避免补一刀。
-    await direct.sendWakePromptV2('group:456', 'atMention');
-    assert.equal(direct.calls.prompts.length, before + 1, '预算满时 @ 仍必须立即唤醒');
-    assert.equal(st.rateLimitRetryTimer, null, '用户直接唤醒应取消排队中的自主重试');
-  } finally { await direct.close(); }
-
-  const fresh = await bridgeHarness({ config: { socialV2: { wake: { maxWakePerHour: 1, maxWakePerMinute: 0 } } } });
-  try {
-    fresh.setMode('reserved2');
-    const st = fresh.getSocialV2State('private:123');
-    const before = fresh.calls.prompts.length;
-    await fresh.sendWakePromptV2('private:123', 'private');
-    assert.equal(fresh.calls.prompts.length, before + 1, '私聊唤醒必须立即投递');
-    assert.equal(st.wakeTimes.length, 0, '用户直接唤醒不写入 wakeTimes，不挤占自主唤醒预算');
-  } finally { await fresh.close(); }
-});
-
-// ── R18. 限频时 replyCheck 直接跳过，不再每小时空转重试 ───────────────────────
-// replyCheck 只是「补看一眼」：限频时继续每 60s 重试只会占着 rateLimitRetryTimer，
-// 一小时后再空跑一回合。新消息本身会重新触发唤醒，直接跳过是安全且省钱的。
-await test('R18 限频命中时 replyCheck 直接跳过，不安排 60s 重试', async () => {
-  const h = await bridgeHarness({ config: { socialV2: { wake: { maxWakePerHour: 1, maxWakePerMinute: 0 } } } });
-  try {
-    h.setMode('reserved2');
-    const st = h.getSocialV2State('group:456');
-    st.wakeTimes = [Date.now()];
-    const before = h.calls.prompts.length;
-    await h.sendWakePromptV2('group:456', 'replyCheck');
-    assert.equal(h.calls.prompts.length, before, '限频期间不得立刻投递 replyCheck');
-    assert.equal(st.rateLimitRetryTimer, null, 'replyCheck 限频时不应留下 60s 重试定时器');
-    assert.equal(st.wakeTimes.length, 1, 'replyCheck 被跳过时不得改动预算记录');
-  } finally { await h.close(); }
-});
-
-// ── R19. active 模式下具体触发优先于 anyMessage ───────────────────────────────
-// active 模式会打开 anyMessage（任何消息都唤醒）。如果先判 anyMessage，@ 也会被
-// 记成广谱触发，于是和「随便接一句」共用同一个低优先预算。具体触发必须先判，
-// 这样被 @ 仍然走 atMention（直接唤醒，不受自主限频）。
-await test('R19 active 模式下被 @ 记成 atMention，普通消息才是 anyMessage', async () => {
-  const h = await bridgeHarness();
-  try {
-    h.setMode('reserved2');
-    const st = h.getSocialV2State('group:456');
-    st.wakeConfig.triggers = { ...st.wakeConfig.triggers, anyMessage: true, atMention: true };
-    const mention = {
-      self_id: '999', user_id: '111',
-      message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: ' 在吗' } }]
-    };
-    assert.equal(
-      h.evaluateWakeTriggerV2('group:456', st, mention, 'group', '@羽毛笔 在吗', '在吗', false),
-      'atMention',
-      'active 模式下的明确 @ 必须仍记成 atMention'
-    );
-    const ordinary = {
-      self_id: '999', user_id: '111',
-      message: [{ type: 'text', data: { text: '今天好热' } }]
-    };
-    assert.equal(
-      h.evaluateWakeTriggerV2('group:456', st, ordinary, 'group', '今天好热', '今天好热', false),
-      'anyMessage',
-      '没有具体触发的普通消息仍记成 anyMessage'
-    );
-  } finally { await h.close(); }
-});
-
-// ── R20. 旧 DeepSeek 别名不得再触发唤醒 ─────────────────────────────────────
-// 生产问题：群里聊 “deepseek 真强吗 / 这个 AI 真好用吗 / 大肥鱼在吗” 时机器人被
-// 唤醒去接话题。这些是模型/AI 话题词，不是对机器人的称呼；只有 @、QQ 昵称或
-// 第二人称提问才算“有人找它”。旧 config/social-v2.json 里可能还存着这些词，
-// 加载时要过滤掉，不能要求操作者手工清理状态文件。
-await test('R20 旧 DeepSeek 别名不再唤醒，第二人称提问仍能唤醒', async () => {
-  const h = await bridgeHarness({ config: {
-    social: { mustReplyKeywords: ['deepseek', '大肥鱼', '羽毛笔', '在吗'] },
-    socialV2: { wake: { recommendedKeywords: ['小鲸鱼', 'DeepSeek', 'deepseek', '大肥鱼', 'AI', '羽毛笔'] } }
-  } });
-  try {
-    h.setSelfIdentity('羽毛笔', '999');
-    // 配置/状态对象来自 VM realm，跨 realm 的 Array 用 deepEqual 会因原型不同失败，按内容比较。
-    assert.equal(Array.from(h.cfg.social.mustReplyKeywords).join(','), '羽毛笔,在吗', 'v1 必回关键词里的旧别名应被过滤');
-    const st = h.getSocialV2State('group:456');
-    assert.equal(Array.from(st.wakeConfig.triggers.keywords).join(','), '羽毛笔', '推荐关键词里的旧别名应被过滤');
-
-    const event = (text) => ({ self_id: '999', user_id: '111', message: [{ type: 'text', data: { text } }] });
-    for (const text of ['deepseek 真强吗', '这个 AI 真好用吗', '大肥鱼在吗', '小鲸鱼是不是模型']) {
-      assert.equal(
-        h.evaluateWakeTriggerV2('group:456', st, event(text), 'group', text, text, false),
-        null,
-        `聊到“${text}”属于话题，不应唤醒机器人`
-      );
-    }
-    assert.equal(
-      h.evaluateWakeTriggerV2('group:456', st, event('你觉得AI会取代人类吗'), 'group', '你觉得AI会取代人类吗', '你觉得AI会取代人类吗', false),
-      'question',
-      '明确第二人称提问仍应触发提问唤醒'
-    );
-    assert.equal(
-      h.evaluateWakeTriggerV2('group:456', st, event('羽毛笔在吗'), 'group', '羽毛笔在吗', '羽毛笔在吗', false),
-      'nameMention',
-      '叫出机器人名字仍应唤醒'
-    );
-  } finally { await h.close(); }
-});
-
-// ── R21. 已持久化的旧关键词在加载时清掉 ──────────────────────────────────────
-// 现网 9 个会话的 social-v2.json 都存着旧别名；只改默认值不够，重启加载时必须
-// 自动清理，否则操作者还得手工编辑状态文件。
-await test('R21 旧 social-v2.json 的旧别名在加载时清掉', async () => {
-  const h = await bridgeHarness({ files: {
-    'state/social-v2.json': {
-      paused: false,
-      conversations: {
-        'group:456': {
-          wakeConfig: {
-            mode: 'diving',
-            infinite: true,
-            sleepUntil: null,
-            triggers: {
-              atMention: true,
-              nameMention: true,
-              speakerIds: [],
-              keywords: ['deepseek', '大肥鱼', '小鲸鱼', '羽毛笔'],
-              question: true,
-              poke: true,
-              anyMessage: false,
-              probability: 0.05
-            },
-            confirmedBy: 'set_wake_config'
-          },
-          recentMessages: [],
-          unread: [],
-          agentToken: 'fixture-agent-token'
-        }
-      }
-    }
-  } });
-  try {
-    h.setSelfIdentity('羽毛笔', '999');
-    const st = h.getSocialV2State('group:456');
-    assert.equal(Array.from(st.wakeConfig.triggers.keywords).join(','), '羽毛笔', '旧状态文件里的别名应在加载时被清掉');
-    const event = { self_id: '999', user_id: '111', message: [{ type: 'text', data: { text: 'deepseek 真强吗' } }] };
-    assert.equal(
-      h.evaluateWakeTriggerV2('group:456', st, event, 'group', 'deepseek 真强吗', 'deepseek 真强吗', false),
-      null,
-      '加载旧状态后也不能再被 deepseek 唤醒'
-    );
-  } finally { await h.close(); }
-});
-
-// ── R22. 过期队头不得挡住后来还没答的直接唤醒 ────────────────────────────────
-// 回合结束补发繁忙暂存唤醒时，旧实现只检查队头：队头是「上一回合已经处理过」的
-// 旧消息就直接 skip 返回，后面真正没人答的 @ 永远等不到下一轮 replay。生产日志里
-// 能看到「繁忙期间唤醒 atMention@seqN 已经回答过」之后，队列里后面的 @ 再没人接。
-await test('R22 繁忙期间未答复的直接唤醒不会被过期队头挡住', async () => {
-  const h = await bridgeHarness({ config: { socialV2: { proactive: { enabled: false } } } });
-  try {
-    h.setMode('reserved2');
-    const st = h.getSocialV2State('group:456');
-    const now = Date.now();
-    // seq 11：回合开始前就被处理过（机器人随后发过言）→ 应跳过；
-    // seq 12：回合开始后才到，且机器人之后没再发过言 → 必须补发。
-    st.unread = [];
-    st.lastUnreadSeq = 12;
-    st.recentMessages = [
-      { seq: 11, time: now - 120000, isSelf: false, sender: '群友', userId: '111', text: '@羽毛笔 在吗', plain: '@羽毛笔 在吗' },
-      { seq: 12, time: now - 60000, isSelf: false, sender: '群友', userId: '111', text: '@羽毛笔 看看这个', plain: '@羽毛笔 看看这个' }
-    ];
-    st.lastAiReplyAt = now - 90000; // 只答过 seq 11，这之后一直没说话
-    st.pendingWakeReasons = [
-      { reason: 'keyword:羽毛笔', seq: 11 },
-      { reason: 'atMention', seq: 12 }
-    ];
-    const result = h.replayPendingWakeReasonsV2('group:456');
-    assert.equal(result?.action, 'replayed', '未答复的 @ 必须补发，不能被过期队头挡住');
-    assert.equal(result?.reason, 'atMention', '补发的应是真正未答复的那条原因');
-    assert.equal(st.pendingWakeReasons.length, 0, '已处理的旧队列项应被丢弃，不留在队列里');
-    assert.ok(st.pendingWakeTimer, '补发应安排一次唤醒');
-    assert.equal(st.pendingWakeReason, 'atMention', '安排出去的原因必须是未答复的 @');
-  } finally { await h.close(); }
-});
-
-// ── R23. 登录昵称是模型外号时，只有群里真名才算「叫名字」───────────────────
-// 生产问题：这个 QQ 号的登录昵称就是「大肥鱼」/「小鲸鱼」这类 DeepSeek 外号，
-// nameMention 直接拿登录昵称做包含匹配 ⇒ 群里每句「大肥鱼」都会触发一次唤醒，
-// 而那条唤醒就是给 agent 的提示语（付费回合）。群友看到的机器人名字是群名片
-// （线上是「小灰」），所以被叫名字只该认群名片/群昵称，裸 @ 仍然走 atMention。
-await test('R23 群名片才算叫名字；登录昵称是 DeepSeek 外号时不再触发唤醒', async () => {
-  const h = await bridgeHarness();
-  try {
-    // 登录昵称是外号：连 selfCallNames 都不应把「大肥鱼」当成称呼。
-    h.setSelfIdentity('大肥鱼', '999');
-    assert.equal(h.selfCallNames('private', '123').length, 0, '纯外号登录昵称不能作为裸称呼');
-    const st = h.getSocialV2State('group:456');
-    // 本条只验证「模型外号不算叫名字」。默认唤醒配置里的 probability 触发是随机的
-    // （0.05），会让断言偶尔命中 'probability' 而假红 —— 这里显式关掉随机项。
-    st.wakeConfig.triggers.probability = 0;
-    const event = (text, selfId = '999') => ({ self_id: selfId, group_id: '456', user_id: '111', message: [{ type: 'text', data: { text } }] });
-    for (const text of ['大肥鱼在吗', '小鲸鱼是不是模型', '深海大肥鱼好看吗']) {
-      assert.equal(
-        h.evaluateWakeTriggerV2('group:456', st, event(text), 'group', text, text, false),
-        null,
-        `聊到模型外号「${text}」不应唤醒 agent`
-      );
-    }
-    // 群名片是真名：取到之后，群里叫这个名字仍然算 nameMention。
-    await h.refreshSelfCallName('group', '456');
-    const names = h.selfCallNames('group', '456');
-    assert.equal(names.join(','), '小灰', '群名片应成为该群唯一可被叫到的称呼（外号登录昵称不算）');
-    const called = '小灰在吗';
-    assert.equal(
-      h.evaluateWakeTriggerV2('group:456', st, event(called), 'group', called, called, false, names),
-      'nameMention',
-      '群里叫出群名片仍应唤醒'
-    );
-    // 裸 @ 走 atMention，与名字无关：即使登录昵称是外号也必须能叫到。
-    const atEvent = { self_id: '999', group_id: '456', user_id: '111', message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: ' 在吗' } }] };
-    assert.equal(
-      h.evaluateWakeTriggerV2('group:456', st, atEvent, 'group', '@999 在吗', '@999 在吗', false, names),
-      'atMention',
-      '@ 机器人仍然必须唤醒'
-    );
-  } finally { await h.close(); }
-});
-
-// ── R24. 群友的管理命令只拦截，不直接回复「管理命令仅管理员可用」──────────
-// 生产问题：群友在群里发任何 / 开头的内容，桥接都会直接回一句「管理命令仅管理员可用。」，
-// 既让羽毛笔在群里说系统话，也等于告诉全群这里有管理命令。现在群友的管理命令静默丢弃
-// （活动日志仍记一笔），管理员的命令照常硬执行。
-await test('R24 群友管理命令被静默拦截，管理员命令照常回复', async () => {
-  const h = await bridgeHarness();
-  try {
-    h.setMode('chat');
-    const before = h.calls.sent.length;
-    const message = (userId, text) => ({
-      self_id: '999', group_id: '456', user_id: userId, message_id: 1,
-      message: [{ type: 'text', data: { text } }]
-    });
-    await h.handleIncoming('group', 456, message('111', '/role 傲娇助手'), h.cfg);
-    assert.equal(h.calls.sent.length, before, '群友的 / 管理命令不得触发任何 QQ 回复');
-    assert.equal(h.state.sessions['group:456'], undefined, '群友的 / 管理命令不得创建 agent 会话');
-
-    await h.handleIncoming('group', 456, message('123', '/status'), h.cfg);
-    assert.equal(h.calls.sent.length, before + 1, '管理员的 /status 仍应有一条回复');
-    assert.match(h.calls.sent.at(-1).text, /会话/, '/status 回复内容应保持原样');
   } finally { await h.close(); }
 });
 

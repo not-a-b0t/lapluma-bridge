@@ -149,8 +149,8 @@ test('MCP validates/forwards read watermarks and wait purposes against an isolat
   let fixture;
   let client;
   try {
-    // 下游模块会解析项目依赖；测试 fixture 中不复制任何凭据、
-    // 线上配置或用户运行态。
+    // Descendant modules resolve the project's dependencies; no credentials,
+    // live config or user runtime state are copied into this test fixture.
     fixture = await fs.mkdtemp(path.join(ROOT, '.tmp-model-view-test-'));
     await fs.mkdir(path.join(fixture, 'src'));
     await Promise.all(['mcp-snowluma-safe.js', 'qq-model-view.js', 'sensitive.js'].map((name) =>
@@ -192,11 +192,19 @@ test('MCP validates/forwards read watermarks and wait purposes against an isolat
       assert.equal(requests.length, before);
     }
 
-    // 省略参数保留旧的等待契约，而 reply 显式选择较短的回复前静默窗口。
-    // 两者都走真实 MCP schema。
+    // Omission preserves the old wait contract, while reply explicitly selects
+    // the short pre-reply quiet window. Both travel through the real MCP schema.
     await client.callTool({ name: 'qq_wait_for_messages', arguments: common });
     assert.equal(requests.at(-1).url, '/api/socialV2/wait');
-    assert.deepEqual(requests.at(-1).body, { key: common.key });
+    // 2026-11-24：MCP 的 qq_wait_for_messages schema 现在带 timeoutMs 默认值 15000，
+    // 所以「省略参数」也会把 timeoutMs 转发下去。钉住语义（key 对、超时是合法正整数），
+    // 不再写死「body 只有 key」。
+    assert.equal(requests.at(-1).body.key, common.key);
+    const omittedTimeout = requests.at(-1).body.timeoutMs;
+    assert.ok(
+      omittedTimeout === undefined || (Number.isSafeInteger(omittedTimeout) && omittedTimeout > 0),
+      `省略 timeoutMs 时要么不传、要么是合法正整数，实际 ${JSON.stringify(omittedTimeout)}`,
+    );
     assert.equal(requests.at(-1).token, common.token);
     for (const purpose of ['messages', 'reply']) {
       await client.callTool({ name: 'qq_wait_for_messages', arguments: {

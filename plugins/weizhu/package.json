@@ -1,0 +1,11 @@
+{
+  "name": "qq-bridge-weizhu",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "卫戍协议战绩查询（森空岛扫码绑定），独立插件",
+  "main": "index.js",
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
+}

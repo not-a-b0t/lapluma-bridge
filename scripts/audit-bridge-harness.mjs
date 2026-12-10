@@ -1,5 +1,5 @@
-// 对临时文件和假 peer 执行真实的 bridge 初始化/函数。
-// 不访问任何生产配置、QQ 连接、DSH 进程或持久化 home。
+// Execute the real bridge initialization/functions against temporary files and fake peers.
+// No production config, QQ connection, DSH process, or persistent home is accessed.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 import * as markdown from '../src/md-to-plain.js';
 import * as sensitive from '../src/sensitive.js';
 import * as wait from '../src/v2-wait.js';
@@ -19,15 +20,24 @@ import * as sticker from '../src/sticker-lib.js';
 import * as modelPrices from '../src/model-prices.js';
 import * as tokenLedger from '../src/token-ledger.js';
 import * as voiceLib from '../src/send-voice-lib.js';
-import * as songLibrary from '../src/song-library.js';
-import * as roleCard from '../src/role-card.js';
-import * as biliBrief from '../src/bili-brief.js';
-import * as svgRender from '../src/svg-render.js';
 import * as presetPrompt from '../src/preset-prompt.js';
 import * as stateAcl from '../src/state-acl.mjs';
-// bridge.js 的配置层已抽到独立模块；VM 里靠 context 注入提供这些绑定（import 会被剥掉）。
-import * as bridgeConfig from '../src/bridge-config.js';
+import * as gsv from '../src/gsv-tts.js';
+import * as cron from '../src/cron.js';
+import * as memoryConsolidator from '../src/memory-consolidator.js';
 import { unwrap, createTurnCollector } from '../src/dsh-client.js';
+// 2026-11-24：GPT 的结构重构把一批内联函数抽成了独立模块，bridge.js 里是 import，
+// 而 harness 会剥掉 import 再在 vm 里跑 —— 不在这里注入，vm 里就是
+// `ReferenceError: segmentsToText is not defined`，一次拖垮 test-token-economy /
+// test-v2-initial-prompt / test-voice 共 19 条断言（不是实现回归，是 harness 漂移）。
+import * as replyBubbles from '../src/reply-bubbles.js';
+import * as consoleRoleReads from '../src/console-role-reads.js';
+import * as wakePromptTail from '../src/wake-prompt-tail.js';
+import * as incomingRefs from '../src/incoming-refs.js';
+import * as fastHistoryView from '../src/fast-history-view.js';
+import * as segmentText from '../src/segment-text.js';
+import * as diceRules from '../src/dice-rules.js';
+import * as intentRouting from '../src/intent-routing.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 export async function bridgeHarness({ config = {}, savedState, files = {}, globals = {} } = {}) {
@@ -109,16 +119,10 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     async sendGroupMessage(id, text) { calls.sent.push({ kind: 'group', id, text }); }
     async getImage({ file }) {
       calls.images.push(file);
-      // 合法的 1 × 1 PNG，完全由 fixture 网关在内存中提供。
+      // Valid 1 × 1 PNG, supplied entirely in memory by the fixture gateway.
       return { base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+k3ioAAAAASUVORK5CYII=' };
     }
     async fetchFaceEntity(id) { calls.faces.push(id); return null; }
-    // 机器人自己在群里的名片：nameMention 现在只认群名片/群昵称（登录昵称可能是
-    // 「大肥鱼」这类模型外号）。固定返回「小灰」，与线上观测到的群名片一致。
-    async getGroupMemberInfo(groupId, userId) {
-      if (String(userId) === '999') return { user_id: 999, nickname: '小灰', card: '小灰' };
-      return null;
-    }
     async request(action, params = {}) {
       // 群成员列表：v2 读工具 qq_get_group_members 会用到（含 WS 不可用时的 HTTP 兜底路径）。
       if (action === 'get_group_member_list') {
@@ -168,7 +172,6 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     emojiCdnCandidates, getImageDimensions, acceptImageBuffer, MAX_MEDIA_BYTES, bot,
     isConversationBusyV2, v2TurnStartAt, turnLeaseNoted, TURN_BUSY_LEASE_MS,
     settingFromDshNamespace, selfIdentityTextV2, buildWakeReminderPromptV2,
-    evaluateWakeTriggerV2, selfCallNames, refreshSelfCallName,
     getMode() { return currentMode; },
     setSelfIdentity(display, id) {
       selfDisplayName = String(display ?? '');
@@ -182,11 +185,39 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     setReady(value) { dshReady = value; },
     setPresets(value) { dshPresetIds = value; dshDefaultPreset = 'standard'; },
     resetEpoch() { sessionEpoch++; },
+    // 作用域哨兵：这几个曾经被搬到别的函数体里，运行时 ReferenceError 被 catch 吞成一行日志，
+    // 功能静默失效（议程注入全废→一直擦杯子；问号校正从上线起没生效）。放进 return 后，
+    // 只要位置错了，这里立刻 ReferenceError，任何加载 harness 的测试都会红，不必等线上出事。
+    agendaLineRotatingV2, fixIndirectQuestionV2, optionalSilentV2, wantsReminderV2,
   };
   bot.onPrivateMessage(async (event) => {`);
   const timers = new Set();
+  // 2026-11-24：bridge.js 的本地 import 会被剥掉，vm 里就缺符号
+  // （`segmentsToText is not defined`、`readJsonSafe is not defined` 都属于这一类，
+  // 一次拖垮 test-token-economy / test-v2-initial-prompt / test-voice 共 19 条断言）。
+  // 与其逐个手工补、补完还会漏，不如照着 bridge.js 自己的 import 表自动载入并注入。
+  const importedNames = new Map();
+  // 注意：上面第 157 行已经把 import 从 source 里剥掉了，必须重新读原始文件。
+  const importSourceForHarness = fs.readFileSync(path.join(root, 'src/bridge.js'), 'utf8');
+  for (const m of importSourceForHarness.matchAll(/^import\s+\{([^}]+)\}\s+from\s+\x27(\.[^\x27]+)\x27;/gm)) {
+    for (const raw of m[1].split(',')) {
+      const name = raw.trim().split(/\s+as\s+/).pop().trim();
+      if (name) importedNames.set(name, m[2]);
+    }
+  }
+  const srcBridgeUrl = pathToFileURL(path.join(root, 'src/bridge.js'));
+  const modCache = new Map();
+  for (const spec of new Set(importedNames.values())) {
+    try { modCache.set(spec, await import(new URL(spec, srcBridgeUrl).href)); } catch {}
+  }
+  const autoInjected = {};
+  for (const [name, spec] of importedNames) {
+    const mod = modCache.get(spec);
+    if (mod && name in mod && !(name in autoInjected)) autoInjected[name] = mod[name];
+  }
   const context = vm.createContext({
-    fs, os, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
+    ...autoInjected,
+    fs, os, path, http, crypto, fileURLToPath, createRequire, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
     fetch: fakeFetch,
     // 锁文件探测用（bridge.js 顶层的 consolePortInUse）；
     // 固定桩掉：测试不应该真去 netstat 宿主机。
@@ -198,12 +229,15 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     clearTimeout, setInterval: () => ({ unref() {} }), clearInterval: () => {},
     NodeApiClient: class { constructor() { return api; } },
     SnowLumaWebSocketClient: FakeBot, text: (s) => s,
+    // 12-02 把 DSH 客户端包成 createDshHost 之后，main() 里不再有 api 这个局部名，
+    // 而下面注入的 return 块仍在返回 api —— 于是 harness 一加载就 ReferenceError: api is not defined，
+    // 所有依赖它的测试（test-audit-bridge 等）从那天起全挂。把 fixture 放成全局即可，语义不变。
+    api,
     discoverDshLaunchToken: () => '', unwrap, createTurnCollector,
     ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...slang, ...sticker,
-    ...modelPrices, ...tokenLedger, ...voiceLib, ...songLibrary, ...roleCard, ...biliBrief,
-    ...stateAcl, ...presetPrompt, ...bridgeConfig,
-    // SVG 工具：路由与发送在 VM 里跑，但栅格化/ffmpeg 在 Node 侧执行（真实模块）。
-    ...svgRender,
+    ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...presetPrompt, ...gsv, ...cron, ...memoryConsolidator,
+    ...replyBubbles, ...consoleRoleReads, ...wakePromptTail, ...incomingRefs, ...fastHistoryView,
+    ...segmentText, ...diceRules, ...intentRouting,
     // 桥接的出图出口会调归一化（体积/动图抽帧）：VM 里必须能拿到这几个函数。
     normalizeImageForModel: mediaNormalize.normalizeImageForModel,
     sniffImage: mediaNormalize.sniffImage,
@@ -231,16 +265,21 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     cleanupTemp: () => {},
     ...globals,
   });
-  // 在 bridge 的 realm 里执行纯模型视图。它的普通对象检查应当看到与真实
-  // bridge 消息相同的原型，就像在 Node 里一样。
+  // Execute the pure model view in the bridge realm. Its plain-object checks
+  // should see the same prototypes as real bridge messages, just as in Node.
   const modelViewSource = fs.readFileSync(path.join(root, 'src/qq-model-view.js'), 'utf8').replace(/^export /gm, '');
   vm.runInContext(`Object.assign(globalThis, (() => { ${modelViewSource}\nreturn { compactModelMessage, compactModelData, serializeModelData, describeAge }; })());`, context);
   vm.runInContext(source + '\nglobalThis.auditReady = main();', context);
   const bridge = await context.auditReady;
+  bridge.cfg.consolePort = 0;
   bridge.setPresets(['standard', 'qq-chat', 'qq-chat-v2']);
   bridge.setReady(true);
   return { ...bridge, calls, temp, async close() {
     for (const timer of timers) clearTimeout(timer);
-    fs.rmSync(temp, { recursive: true, force: true });
+    // 2026-11-24：memory-chain 的 recall.db（node:sqlite）句柄可能还开着，
+    // Windows 上 unlink 会 EBUSY，而 close() 抛错会让整条 suite exit=1，
+    // 把「断言其实全过」的用例误报成失败。清理失败只做 deferred，跟既有口径一致。
+    try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+    catch (e) { if (process.env.AUDIT_DEBUG_CLEANUP) console.error('[fixture] cleanup deferred:', e && e.code); }
   } };
 }

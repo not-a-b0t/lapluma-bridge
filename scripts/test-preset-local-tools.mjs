@@ -92,6 +92,20 @@ const LOCAL_EXECUTION_TOOLS = [
 const OPTIONAL_BUNDLE_TOOLS = new Set(['subagent_codex', 'subagent_claude_code']);
 
 /**
+ * 0.1.x / 更早实验包才注册、当前安装里已经找不到的名字。
+ *
+ * 2026-11-24 实测（扫描 profile + C:/dsh-cli 共 560 个包、61 个工具名）：
+ *   · dsh_snapshot / dsh_rollback / incident_resolved —— dsh-tool-cordis 时代的一次性工具，
+ *     0.2.x 已不存在（现在是 acp_cache / acp_status 这类观测工具）；
+ *   · schedule_update / schedule_delete —— 0.2.x 合并成单个 schedule_edit 工具。
+ * 保留在守卫名单里是**前向兜底**（老版本/未来重装同名工具时仍然挡住），
+ * 但不能再要求「当前安装里必须存在」，否则每轮都报假名。
+ */
+const LEGACY_TOOL_NAMES = new Set([
+  'dsh_snapshot', 'dsh_rollback', 'incident_resolved', 'schedule_update', 'schedule_delete',
+]);
+
+/**
  * 工具名 → 真实存在与否。抽取实现在 `scripts/dsh-tool-names.mjs`（唯一实现，
  * 与 `scan-dsh-tool-names.mjs` 共用），用来抓"拼错的假名"。
  *
@@ -220,7 +234,8 @@ test('守卫名单里的每个名字都是 DSH 真实注册的工具（防拼错
     const { dir } = readPreset(id);
     const mod = await import(pathToFileURL(path.join(dir, 'qq-tool-restrict.mjs')).href);
     const fabricated = mod.RESTRICTED_TOOL_NAMES
-      .filter((n) => !DEV_TOOL_PREFIX.test(n) && !OPTIONAL_BUNDLE_TOOLS.has(n) && !dshNames.has(n));
+      .filter((n) => !DEV_TOOL_PREFIX.test(n) && !OPTIONAL_BUNDLE_TOOLS.has(n)
+        && !LEGACY_TOOL_NAMES.has(n) && !dshNames.has(n));
     assert.deepEqual(fabricated, [],
       `${id}: 以下名字在 DSH 已安装的工具包里找不到 ⇒ restrict 会抛错并被吞掉，`
       + `限制静默失效：${fabricated.join(', ')}`);

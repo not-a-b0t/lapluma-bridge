@@ -15,6 +15,7 @@
 //   - 响应体按字节流限量读取，避免超大响应拖垮进程。
 // - 搜索结果/抓取结果仅作为“候选解释”，最终是否入库仍由控制台人工确认。
 import path from 'node:path';
+import fs from 'node:fs';
 import { safeFetch } from './safe-fetch.js';
 import { webSearch } from './web-search.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -207,18 +208,33 @@ async function fetchBiliVideo(rawUrl) {
   return lines.join('\n');
 }
 
+async function claimWebQuota(key, token, tool) {
+  const root = projectRoot();
+  const c = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8'));
+  let consoleToken = String(c.consoleToken || '').trim();
+  if (!/^[A-Za-z0-9_-]+$/.test(consoleToken)) {
+    try { consoleToken = fs.readFileSync(path.join(root, 'state', 'console-token'), 'utf8').trim(); } catch { consoleToken = ''; }
+  }
+  const response = await fetch('http://127.0.0.1:3100/api/socialV2/quota-claim', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-agent-call': '1', 'x-agent-token': token, ...(consoleToken ? { 'x-console-token': consoleToken } : {}) },
+    body: JSON.stringify({ key, tool }), signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) throw new Error((await response.json()).error || '未通过本轮工具额度检查');
+}
+
 const server = new McpServer({ name: 'web-search-safe', version: '0.2.1-r1' });
 
 server.tool(
   'web_search',
   '只读联网搜索：优先使用与 DSH 相同的 DeepSeek 联网搜索（结果更准、不把群里的词发给搜索引擎广告网络），不可用时自动回退 Bing。返回标题/URL/摘要，不执行任何本地操作。适合查网络用语、梗、事实性问题和热点。',
-  { query: z.string().describe('要搜索确认的网络用语/黑话/梗/事实性问题') },
-  async ({ query }) => {
+  { query: z.string().describe('要搜索确认的网络用语/黑话/梗/事实性问题'), key: z.string().describe('当前会话 key'), token: z.string().describe('当前会话令牌') },
+  async ({ query, key, token }) => {
     const clean = sanitizeQuery(query);
     if (!clean) {
       return { content: [{ type: 'text', text: '查询词为空，已拒绝。' }], isError: true };
     }
     try {
+      await claimWebQuota(key, token, 'search');
       const result = await webSearch(clean, { root: projectRoot() });
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
     } catch (error) {
@@ -233,9 +249,10 @@ server.tool(
 server.tool(
   'web_fetch',
   '只读抓取 HTTP(S) 网页正文，返回纯文本/HTML 前 50000 字符。对 B 站视频链接（bilibili.com/video、b23.tv 短链）会自动改用官方接口返回标题/UP主/时长/播放量/分P/简介/标签/热评，足以判断视频内容——群友发 B 站链接时必须先用它看，看完再针对内容说话，不要说“打不开”或“看不到内容”。禁止访问内网/本机地址，不执行任何本地操作。',
-  { url: z.string().describe('要抓取的 http(s) URL') },
-  async ({ url }) => {
+  { url: z.string().describe('要抓取的 http(s) URL'), key: z.string().describe('当前会话 key'), token: z.string().describe('当前会话令牌') },
+  async ({ url, key, token }) => {
     try {
+      await claimWebQuota(key, token, 'fetch');
       // B 站视频优先走官方接口（页面是重 JS 的，抓 HTML 拿不到简介/UP主/分P/热评）
       const bili = await fetchBiliVideo(url).catch(() => null);
       if (bili) {

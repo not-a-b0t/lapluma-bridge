@@ -213,18 +213,16 @@ export const RESTRICTED_TOOL_NAMES = Object.freeze([...KNOWN_DANGEROUS_GLOBAL_TO
 // 执行期白名单：不在这些范围内的工具一律拒绝。
 // 前缀覆盖 DSH MCP client 暴露的命名空间工具。
 const SAFE_PREFIXES = [
-  'mcp__pokemon-rag__',
-  'mcp__arknights-rag__',
-  // 只读离线资料库（SQLite FTS5 + stdio，检索类工具，无写操作、无出站请求）：
-  // 说明与重建步骤见 docs/guides/RAG_KNOWLEDGE_BASES.md
-  'mcp__sanguosha-rag__',
-  'mcp__hearthstone-rag__',
-  'mcp__naruto-mobile-rag__',
-  'mcp__cs-esports-rag__',
+  // 六个游戏资料库已合并成一个 rag-hub 进程（2026-12-06）：工具名不变，命名空间变成 mcp__rag-hub__。
+  'mcp__rag-hub__',
   'mcp__selfimage__',
   'mcp__snowluma__',
   'mcp__snowluma-host__',
   'mcp__web-search-safe__',
+  // 调酒知识库（离线只读 RAG）：只暴露检索类工具，不碰文件/网络/命令。
+  // 允许它是因为群聊里问「内格罗尼怎么调」属于典型的角色内知识问答；
+  // 若日后给该 MCP 加了写入/导入工具，必须同步收紧前缀或改成逐个工具名放行。
+  'mcp__cocktail-rag__',
 ]
 
 // 无害模型侧工具：ask_user_question 用于把问题转给管理员/用户，
@@ -232,6 +230,12 @@ const SAFE_PREFIXES = [
 const SAFE_EXACT = new Set([
   'ask_user_question',
   'todo_write',
+  // 2026-11-11：装 dsh-qq-zone 后放行 QQ 空间与识图。
+  // 这些是「以机器人身份发内容」的社交工具，属于角色内行为，不是本地执行能力：
+  //   qzone_*    走本机 SnowLuma 的 qzone 接口（用的是机器人登录的 QQ）
+  //   see_image  走本地 OpenAI 兼容网关或 Windows OCR，只读不写
+  'qzone_publish', 'qzone_timeline', 'qzone_delete', 'qzone_like', 'qzone_comment', 'qzone_profile',
+  'see_image', 'vision_status',
 ])
 
 // ── 诊断落盘：restrict 失败时到底为什么 ────────────────────────────────────

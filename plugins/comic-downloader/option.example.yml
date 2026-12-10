@@ -1,0 +1,35 @@
+# jmcomic 的下载配置模板 —— 复制成 option.yml 再改。
+#
+# 只需要动两处：
+#   1. dir_rule.base_dir：默认下载目录（插件每次下之前会复制一份、只改这一行和 rule）
+#   2. client.postman.meta_data.proxies：要代理才填
+#
+# dir_rule 里的字母含义：
+#   Bd = 根目录   Aauthor = 作者   Atitle = 作品名   Pindex = 章节序号（按顺序，天然排序）
+#   例：'Bd_Aauthor_Atitle_Pindex' 会得到 漫画/作者/作品/第1话/xxx.jpg
+version: '2.1'
+log: true
+
+dir_rule:
+  base_dir: './漫画'
+  rule: 'Bd_Aauthor_Atitle_Pindex'
+
+download:
+  cache: true
+  image:
+    # true = 自动解密图片（禁漫的图是打乱的，别关）
+    decode: true
+    suffix: .jpg
+  threading:
+    image: 16
+    photo: 8
+
+client:
+  impl: api
+  retry_times: 3
+  postman:
+    type: curl_cffi
+    meta_data:
+      impersonate: chrome
+      # 需要代理时写成：{ http: 'http://127.0.0.1:7890', https: 'http://127.0.0.1:7890' }
+      proxies: {}

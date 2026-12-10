@@ -110,14 +110,15 @@ function normalizeRows(rows, preset) {
 }
 
 /** 渲染一个 preset 的 patch 文件内容。 */
-export function renderPatch(name) {
+export function renderPatch(name, { sourceText } = {}) {
   const dir = sourceDirFor(name);
   const meta = readYaml(path.join(dir, 'preset.yml'));
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw new Error(`${name}: preset.yml 必须是映射`);
   for (const field of ['name', 'description', 'order']) {
     if (meta[field] === undefined) throw new Error(`${name}: preset.yml 缺少 ${field}`);
   }
-  const plugins = normalizeRows(readYaml(path.join(dir, 'agent.cordis.yml')), name);
+  const rows = sourceText === undefined ? readYaml(path.join(dir, 'agent.cordis.yml')) : yaml.load(sourceText);
+  const plugins = normalizeRows(rows, name);
   const row = {
     id: presetRowId(name),
     name: '@deepseek-ai/dsh-agent-preset',

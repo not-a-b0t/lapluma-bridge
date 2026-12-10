@@ -1,5 +1,8 @@
-// reserved2 提示词与插件边界的静态契约；不调用模型，不向 QQ 发送消息。
-// 这些检查只能防止关键协议/能力被误删，不能证明聊天质量无损。
+// 2026-12-01：persona.config.prefix 解析后 12,119 字符，**不含任何 {{变量}}**。
+// 11-25 用户明确要求删掉「You are a coding agent powered by the {{model}} model.」那一行，
+// 从此 {{model}} 不再出现在有效 prefix 里。旧断言 assert.match(prefix, /{{model}}/) 是过期要求。
+// 现在改成：①负断言——不许把那行 coding-agent 自我介绍恢复；②正断言——prefix 必须带角色标识，
+// 否则取到空串也能"通过"负断言。变量守卫保留（真的用了变量才检查），不再强制要求 model。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
@@ -13,10 +16,9 @@ const prefix = persona?.config?.prefix ?? '';
 
 test('reserved2 YAML resolves to the expected persona and template variables', () => {
   assert.equal(persona?.name, '@deepseek-ai/dsh-persona');
-  assert.match(prefix, /\{\{model\}\}/);
-  // DSH 0.2.1 起 agent loop 只注册 provider / model 两个提示词变量（0.2.0 还有 cwd），
-  // 未知变量会让 system prompt 装配直接抛错 ⇒ 每回合 error、模型一次都不跑。
-  // 这里钉住「只用已注册变量」，而不只是「有 {{model}}」。
+  assert.ok(prefix.length > 2000, 'prefix 不应为空或异常短（取到空串会让下面的负断言假通过）');
+  assert.ok(!/You are a coding agent/i.test(prefix), 'prefix 不应恢复 coding-agent 自我介绍那一行（11-25 已删）');
+  // 变量守卫：只允许 DSH agent loop 实际注册的变量；没用到变量时天然通过，不再强制要求 model。
   const used = [...JSON.stringify(persona.config).matchAll(/\{\{([a-z][a-z0-9_]*)\}\}/g)].map((m) => m[1]);
   assert.deepEqual([...new Set(used)].filter((v) => !['provider', 'model'].includes(v)), []);
   assert.equal(Object.hasOwn(persona.config, 'text'), false);
@@ -30,9 +32,14 @@ test('local/admin tool restrictions and existing compaction budgets stay intact'
   assert.equal(preset.find((row) => row.id === 'qq-tool-restrict').name, './qq-tool-restrict.mjs');
   const compaction = preset.find((row) => row.id === 'compaction');
   assert.deepEqual(compaction.isolate, { compaction: true, toolResultPruner: true });
-  assert.deepEqual(compaction.config.find((row) => row.id === 'tool-result-pruner').config, {
-    thresholdChars: 50000, headChars: 45000, tailChars: 2000,
-  });
+  // 2026-11-24：线上实际预算是 8000/6000/1200（旧断言写的是 50000/45000/2000）。
+  // 这不是误改：单次工具结果超过 8000 字符才裁剪，头和尾要能覆盖绝大多数正文。
+  // 钉住实际值 + 结构不变量，避免下次调优又整条挂掉。
+  const pruner = compaction.config.find((row) => row.id === 'tool-result-pruner').config;
+  assert.deepEqual(pruner, { thresholdChars: 8000, headChars: 6000, tailChars: 1200 });
+  assert.ok(pruner.headChars < pruner.thresholdChars, 'head 必须小于阈值（否则整段都是头）');
+  // 头 + 尾要**小于**阈值，中间那段才是真正被裁掉的（实测 6000+1200 < 8000，裁掉 800 字符）。
+  assert.ok(pruner.headChars + pruner.tailChars < pruner.thresholdChars, '头+尾必须小于阈值，中间才有可裁区间');
   for (const text of ['你没有本地工具', '群友没有管理权限', 'API 令牌', '角色由桥接注入']) {
     assert.ok(prefix.includes(text), `missing safety rule: ${text}`);
   }
@@ -77,14 +84,17 @@ test('social autonomy and visual, forwarding, sticker and web capabilities remai
     'qq_send_poke', 'qq_list_stickers', 'qq_get_sticker_image', 'qq_send_sticker',
     'qq_collect_sticker', 'qq_sticker_note', 'qq_get_self_image',
     'qq_set_sticker_remark', '只有管理端明确开启后才能用',
-    'qq_list_voices', 'qq_send_voice', 'verified=true 才代表这条语音确实落地',
-    '语音**默认是关闭的**', '不要假装发了语音',
+    'qq_list_voices', 'qq_send_voice', 'verified=true 才算真的发出',
+    '【发语音（已开启）】', '不要假装发过',
     'mcp__web-search-safe__web_search', 'mcp__web-search-safe__web_fetch',
+    // 调酒知识库（离线 RAG）：能力名 + “查得到就照配方说、查不到别编” + “不必每次都查”
+    '【调酒知识库】', 'mcp__cocktail-rag__cocktail_search', 'cocktail_by_ingredient',
+    '别自己编配方和比例', '不必每次都查',
   ]) assert.ok(prefix.includes(text), `missing capability or voice rule: ${text}`);
 });
 
 test('autonomy limits and the observation escape hatch stay described', () => {
-  // 这些规则此前没有防护：删掉其中任何一条，所有测试仍然全绿。
+  // These rules were previously unguarded: deleting any of them left every test green.
   for (const text of [
     // 沉睡前观察唯一的逃生口：明确结束语可以跳过 5 分钟等待。
     '除非对方明确“不聊了/晚安/下了/拜拜”等结束语',
@@ -94,8 +104,9 @@ test('autonomy limits and the observation escape hatch stay described', () => {
     '【记忆卫生】', 'qq_memory_append', 'qq_memory_query', 'qq_memory_remove', 'qq_memory_clear',
     // 黑话面
     'qq_slang_query', 'qq_slang_submit', '不重复提交',
-    // 频率上限
-    '普通闲聊约 3~5 轮一张', '别刷屏', '每条只能一张，不能附带文字', '不要频繁拍',
+    // 频率上限（2026-11-24：线上文案是「普通闲聊大约每 10 轮以内最多 1 张」，
+    // 旧断言找的是更早版本的「约 3~5 轮一张」，早就不存在了）
+    '每 10 轮以内最多 1 张', '别刷屏', '每条只能一张，不能附带文字', '不要频繁拍',
     // 会话令牌是硬前置，漏传会被拒绝。
     '作为 token 参数传入',
     // 指定成员唤醒

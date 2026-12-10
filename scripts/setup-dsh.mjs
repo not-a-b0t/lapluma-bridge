@@ -5,8 +5,8 @@
 //   1. 安装两套 agent preset：qq-chat、qq-chat-v2
 //      （DSH 0.1.7 机制：作为 qq-agent-presets bundle 的 patch 层插入
 //        @deepseek-ai/dsh-agent-preset 行；~/.dsh/.agent-presets/ 目录已不再被读取）
-//   2. 在 DSH profile 的 cordis.patch.yml 中挂载三个 MCP server：
-//      mcp-snowluma / mcp-snowluma-host / mcp-web-search-safe
+//   2. 在 DSH profile 的 cordis.patch.yml 中挂载四个 MCP server：
+//      mcp-snowluma / mcp-snowluma-host / mcp-web-search-safe / mcp-cocktail-rag
 //   3. 在 profile package.json 中注册两个 bundle：qq-mode-console、qq-agent-presets
 //
 // 用法：
@@ -26,7 +26,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 const PROFILE = process.argv[2] || 'web';
 
-// profile 是目录名，永远不是路径（与 DSH 自身的边界一致）。
+// A profile is a directory name, never a path (same boundary as DSH itself).
 if (PROFILE === '.' || PROFILE === '..' || PROFILE === 'node_modules'
     || /[\\/\x00-\x1f<>:"|?*]/.test(PROFILE) || /[. ]$/.test(PROFILE)) {
   fatal(`invalid profile name: ${JSON.stringify(PROFILE)}`);
@@ -122,8 +122,8 @@ function yamlSingleQuote(s) {
   return `'${String(s).replace(/'/g, "''")}'`;
 }
 
-// 由桥接托管的 MCP 条目 id：脚本对这三个 id 拥有所有权，可安全地按 id 增删。
-const MANAGED_MCP_IDS = ['mcp-snowluma', 'mcp-snowluma-host', 'mcp-web-search-safe'];
+// 由桥接托管的 MCP 条目 id：脚本对这些 id 拥有所有权，可安全地按 id 增删。
+const MANAGED_MCP_IDS = ['mcp-snowluma', 'mcp-snowluma-host', 'mcp-web-search-safe', 'mcp-cocktail-rag'];
 
 function mcpEntries() {
   const node = process.execPath;
@@ -131,6 +131,8 @@ function mcpEntries() {
     'mcp-snowluma': { serverName: 'snowluma', script: path.join(REPO_ROOT, 'src', 'mcp-snowluma-safe.js'), toolCallTimeoutMs: 725000 },
     'mcp-snowluma-host': { serverName: 'snowluma-host', script: path.join(REPO_ROOT, 'src', 'mcp-host-server.js') },
     'mcp-web-search-safe': { serverName: 'web-search-safe', script: path.join(REPO_ROOT, 'src', 'mcp-web-search-safe.js') },
+    // 调酒知识库（离线 RAG）：只读检索，数据在 data/cocktail-kb.json。
+    'mcp-cocktail-rag': { serverName: 'cocktail-rag', script: path.join(REPO_ROOT, 'src', 'mcp-cocktail-rag.js') },
   };
   let out = '# === qq-bridge MCP BEGIN ===\n';
   out += '# 由 scripts/setup-dsh.mjs 维护；这段区块会被整体替换，请勿手工编辑内部条目。\n';
@@ -156,8 +158,8 @@ function prepareCordisPatch() {
   const patchFile = path.join(profileDir, 'cordis.patch.yml');
   const original = fs.existsSync(patchFile) ? fs.readFileSync(patchFile, 'utf8') : '';
   const lines = original.replace(/^\uFEFF/, '').split(/\r?\n/);
-  // 只修复历史上的非法 *root* [] 后面接块操作的情况。
-  // 嵌套的 [] 或字面量标量里的一行属于用户数据，必须原样保留。
+  // Repair only the historical invalid *root* [] followed by block operations.
+  // A nested [] or a line inside a literal scalar is user data and must survive.
   const first = lines.findIndex((line) => line.trim() && !line.trimStart().startsWith('#'));
   if (first >= 0 && lines[first].trim() === '[]'
       && lines.slice(first + 1).some((line) => /^-\s/.test(line))) {
@@ -180,7 +182,7 @@ function prepareCordisPatch() {
       removed++;
       return false;
     });
-    // 保留共享的 insert 父节点及其 selector 和其他操作字段。
+    // Retain shared insert parents and their selectors/other operation fields.
     if (entries.length || Object.keys(operation).length > 1) kept.push({ ...operation, insert: entries });
   }
   const text = (kept.length ? `${yaml.dump(kept, { lineWidth: -1, noRefs: true })}\n` : '') + mcpEntries();
@@ -189,7 +191,7 @@ function prepareCordisPatch() {
 
 function patchCordis({ patchFile, original, text, removed }) {
   ensureDir(path.dirname(patchFile));
-  // 解析/序列化会规范化格式；因此保留原始文本（包括注释）。
+  // Parsing/serialization normalizes formatting; keep the original text (including comments).
   if (original && original !== text) {
     backupBeforeOverwrite(patchFile);
   }
@@ -326,8 +328,8 @@ function autoInstallProfileBundles() {
   }
   const windows = process.platform === 'win32';
   // Node cannot spawn npm's .cmd shim directly. Keep the shell command constant;
-  // 校验过的 profile（不含引号/控制字符）要经过一次带引号的环境变量
-  // 展开，并关闭延迟展开以保留 '!'。
+  // the validated (no quotes/control chars) profile travels through one quoted
+  // environment expansion, with delayed expansion disabled to preserve '!'.
   const cmd = windows ? (process.env.ComSpec || 'cmd.exe') : 'dsh';
   const args = windows
     ? ['/d', '/v:off', '/s', '/c', 'dsh.cmd plugin --profile "%QQ_BRIDGE_SETUP_PROFILE%" install']
@@ -351,7 +353,7 @@ function autoInstallProfileBundles() {
   }
 }
 
-// 在改动任何 preset 或配置之前，先校验现有 YAML。
+// Validate the existing YAML before changing any presets or configuration.
 const cordisPatch = prepareCordisPatch();
 regeneratePresetPatches();
 patchCordis(cordisPatch);

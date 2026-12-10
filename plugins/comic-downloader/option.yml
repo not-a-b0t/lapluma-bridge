@@ -1,0 +1,23 @@
+version: '2.1'
+log: true
+
+dir_rule:
+  base_dir: 'C:/qq-bridge/comic-out'
+  rule: 'Bd_Atitle_Pindex'
+
+download:
+  cache: true
+  image:
+    decode: true
+    suffix: .jpg
+  threading:
+    image: 16
+    photo: 8
+
+client:
+  impl: api
+  retry_times: 3
+  postman:
+    type: curl_cffi
+    meta_data:
+      impersonate: chrome

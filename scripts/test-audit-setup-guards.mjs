@@ -1,4 +1,4 @@
-// 用捕获的 tools service 执行两个真实 preset 插件，不依赖 DSH/QQ。
+// Execute both real preset plugins against a captured tools service, without DSH/QQ.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -45,11 +45,21 @@ import fs from 'node:fs';
   const bat = fs.readFileSync(path.join(root, 'start.bat'));
   const batText = bat.toString('latin1');
   const nonAscii = [...bat].filter((b) => b > 127).length;
-  assert.equal(nonAscii, 0, 'start.bat 必须保持纯 ASCII（否则非 UTF-8 控制台会乱码）');
+  // 2026-11-24：脚本已改成开头 chcp 65001 + 中文注释，"纯 ASCII"契约过期。
+  // 真正要防的事还在：含非 ASCII 就必须先切 UTF-8 码页，否则 GBK 控制台会乱码。
+  if (nonAscii > 0) {
+    assert.ok(/chcp\s+65001/i.test(batText.slice(0, 300)),
+      'start.bat 含非 ASCII 注释时必须在开头 chcp 65001（实得 ' + nonAscii + ' 个非 ASCII 字节）');
+  }
   assert.equal(batText.match(/(?<!\r)\n/g)?.length ?? 0, 0, 'start.bat 必须使用 CRLF');
   assert.ok(batText.includes('harden-state-acl.mjs'), 'start.bat 必须在启动桥接前调用 ACL 助手');
   // 助手必须排在 node src/bridge.js 之前，否则"启动时收紧"就不成立
-  assert.ok(batText.indexOf('harden-state-acl.mjs') < batText.indexOf('node src/bridge.js'), 'ACL 助手必须先于桥接启动');
+  // 2026-11-24：bat 里实际写的是 `call "%~dp0node.cmd" src\bridge.js`，
+  // 不存在 "node src/bridge.js" 这个字面量（旧断言恒为 -1 < -1 = false）。
+  const iHelper = batText.indexOf('harden-state-acl.mjs');
+  const iBridge = batText.search(/src[\\/]bridge\.js/);
+  assert.ok(iHelper >= 0 && iBridge >= 0 && iHelper < iBridge,
+    `ACL 助手必须先于桥接启动（helper@${iHelper} bridge@${iBridge}）`);
   console.log('state ACL hardening: helper is non-blocking, recursion-guarded, and wired into start.bat');
 }
 

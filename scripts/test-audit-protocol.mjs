@@ -1,4 +1,4 @@
-// 离线回归测试。不读取任何真实 DSH/QQ 端点或本地凭据。
+// Offline regression tests. No real DSH/QQ endpoints or local credentials are read.
 import assert from 'node:assert/strict';
 import { NodeApiClient } from '../src/dsh-client.js';
 
@@ -66,7 +66,7 @@ test('concurrent stale 401 responses share one fresh auth exchange', async () =>
   const finishFirstExchange = resolveExchange;
   resolveSecond(new Response('', { status: 401 }));
   await tick();
-  // 即使实现有缺陷，也要让每次交换都完成解析，这样测试不会挂住。
+  // Resolve every exchange even in the defective implementation, so the test cannot hang.
   finishFirstExchange(new Response('', { headers: { 'set-cookie': 'fixture=new; HttpOnly' } }));
   if (resolveExchange !== finishFirstExchange) resolveExchange(new Response('', { headers: { 'set-cookie': 'fixture=new; HttpOnly' } }));
   const results = await outcomes;

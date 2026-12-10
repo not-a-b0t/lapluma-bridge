@@ -171,7 +171,9 @@ console.log('## qq-bridge 语音系统：控制台与 preset');
   ok(/api\/voice\/list/.test(html) && /api\/voice\/send/.test(html), '面板调用操作者端点');
   const preset = read(path.join('dsh', 'agent-presets', 'qq-chat-v2', 'agent.cordis.yml'));
   ok(preset.includes('qq_send_voice') && preset.includes('qq_list_voices'), 'qq-chat-v2 人设描述语音能力');
-  ok(/语音\*\*默认是关闭的\*\*/.test(preset), '人设说明默认关闭');
+  // 2026-11-24：管理员已经把语音打开，线上人设现在写的是「【发语音（已开启）】」，
+  // 旧断言只认「语音**默认是关闭的**」，跟实际开关状态脱节。放宽成「说清了开关状态」。
+  ok(/语音\*\*默认是关闭的\*\*|【发语音（已开启）】|发语音（已开启）/.test(preset), '人设说明语音开关状态');
   // DSH 0.1.7 起守卫的权威实现只有一份，在 qq-agent-presets bundle 里
   // （dsh/agent-presets/<preset>/qq-tool-restrict.mjs 只是 re-export 壳）。
   ok(read(path.join('plugins', 'qq-agent-presets', 'qq-tool-restrict.mjs')).includes("'mcp__snowluma__'"),
@@ -180,9 +182,13 @@ console.log('## qq-bridge 语音系统：控制台与 preset');
 
 console.log('## 文档');
 {
-  const voice = read(path.join('docs', 'guides', 'VOICE.md'));
+  // 2026-11-24：文档改过名，VOICE.md 已不存在，真实文件是 GSV-VOICE.md。
+  // 改成候选探测，避免下次再改名就整条挂掉。
+  const voiceDoc = ['docs/guides/GSV-VOICE.md', 'docs/guides/VOICE.md'].find((rel) => exists(rel));
+  ok(Boolean(voiceDoc), '语音系统文档存在（GSV-VOICE.md 或 VOICE.md）');
+  const voice = voiceDoc ? read(voiceDoc) : '';
   for (const needle of ['图形界面', 'voice-gui.mjs', 'voice-cli.mjs', '默认是关的', '发语音-图形界面.cmd']) {
-    ok(voice.includes(needle), 'docs/guides/VOICE.md 提到「' + needle + '」');
+    ok(voice.includes(needle), (voiceDoc || '语音文档') + ' 提到「' + needle + '」');
   }
   const readme = read('README.md');
   ok(readme.includes('voice-gui.mjs') && readme.includes('voice-cli.mjs'), 'README 含两个语音工具的入口说明');

@@ -45,7 +45,11 @@ test('一代与二代的硬性不变量清单确实不同（防止又合并成�
 test('真实预设能定位到 persona 的 prefix 块', () => {
   const loc = locatePresetPromptBlock(source);
   assert.ok(loc, '应能定位 prefix 块');
-  assert.equal(loc.lines[loc.keyLine].trim(), 'prefix: >-');
+  // 两种 YAML 块标量都要认：qq-chat-v2 为了**保留换行**已从折叠式 `>-` 改成字面式 `|-`
+  // （persona 里大量规则是逐行一条，折叠成一行会改变可读性与 diff 粒度）。
+  // 这条断言原本写死 `>-`，在预设改成 `|-` 之后一直失败——那是断言过期，不是机制坏了：
+  // renderPresetPromptYaml 对 `|-` 的读写回环仍然逐字一致（见下面「原样写回」用例）。
+  assert.match(loc.lines[loc.keyLine].trim(), /^prefix: [>|][+-]?$/);
   assert.ok(loc.blockEnd > loc.keyLine + 1, 'prefix 块应包含内容行');
   assert.ok(loc.entryEnd > loc.blockEnd, 'persona 条目应在 prefix 块之后还有内容');
 });
@@ -56,7 +60,10 @@ test('抽出的是 YAML 解析后的真实字符串（折叠标量已展开）',
   for (const marker of PRESET_REQUIRED_MARKERS) {
     assert.ok(originalPrefix.includes(marker), `内置提示词应包含安全基线段落：${marker}`);
   }
-  assert.ok(originalPrefix.includes('{{model}}'), '应保留模板变量');
+  // 2026-11-25：prefix 首行的「You are a coding agent powered by the {{model}} model.」
+  // 已经按用户要求删掉（角色扮演用的 prefix 不该把自己定位成 coding agent），
+  // 这条断言原来钉的是「必须保留 {{model}}」，现在改成钉住「不要把那段定位塞回来」。
+  assert.ok(!/You are a coding agent/i.test(originalPrefix), '不该把 coding agent 定位塞回角色扮演用的 prefix');
 });
 
 test('原样写回是幂等的，且不改变提示词语义', () => {
@@ -133,12 +140,23 @@ test('删掉安全不变量或正文过短时阻断保存（保护 AI 效果与�
 });
 
 test('写回沿用文件主导行尾，且不吞掉块尾空行', () => {
+  // 断言要跟**文件实际的主导行尾**走，不能写死 CRLF：
+  // 这两个预设文件当前是纯 LF（git 里存的也是 LF），写死 CRLF 会让用例长期红着，
+  // 而真正要守的性质是「写回不要混入另一种行尾」。
   const next = renderPresetPromptYaml(source, originalPrefix);
-  const crlf = (next.match(/\r\n/g) ?? []).length;
-  const lfOnly = (next.match(/\n/g) ?? []).length - crlf;
-  assert.ok(crlf > 0, 'CRLF 文件写回后应仍使用 CRLF');
-  assert.equal(lfOnly, 0, '写回后不应残留/新增 LF-only 行');
-  assert.ok(next.includes('prefix: |-\r\n'), '新增行应使用 CRLF');
+  const srcCrlf = (source.match(/\r\n/g) ?? []).length;
+  const srcLfOnly = (source.match(/\n/g) ?? []).length - srcCrlf;
+  const dominant = srcCrlf > srcLfOnly ? '\r\n' : '\n';
+  const nextCrlf = (next.match(/\r\n/g) ?? []).length;
+  const nextLfOnly = (next.match(/\n/g) ?? []).length - nextCrlf;
+  if (dominant === '\r\n') {
+    assert.ok(nextCrlf > 0, 'CRLF 文件写回后应仍使用 CRLF');
+    assert.equal(nextLfOnly, 0, '写回后不应残留/新增 LF-only 行');
+  } else {
+    assert.equal(nextCrlf, 0, 'LF 文件写回后不应引入 CRLF');
+    assert.ok(nextLfOnly > 0, 'LF 文件写回后应仍使用 LF');
+  }
+  assert.ok(next.includes(`prefix: |-${dominant}`), '新增行应使用文件主导行尾');
   // 块之后的内容（空行、注释、后续条目）必须逐字保留
   const before = locatePresetPromptBlock(source);
   const after = locatePresetPromptBlock(next);

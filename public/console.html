@@ -1761,7 +1761,7 @@ button:active:not(:disabled) {
   <div class="bg-decor" aria-hidden="true"></div>
   <a class="skip-link" href="#mainContent">跳到主要内容</a>
   <aside class="sidebar" aria-label="控制台导航">
-    <a href="#overview" class="brand"><span class="brand-mark" aria-hidden="true">q<span>↗</span></span><span>QQ 桥接<small>DeepSeek Harness 控制台</small></span></a>
+    <a href="#overview" class="brand"><span class="brand-mark" aria-hidden="true">q<span>↗</span></span><span>QQ Bridge<small>DeepSeek Harness 控制台</small></span></a>
     <div class="nav-label">工作空间</div>
     <nav id="mainNav">
       <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true">◫</span>运行总览</button>
@@ -1769,6 +1769,7 @@ button:active:not(:disabled) {
       <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true">◉</span>人格与角色</button>
       <div class="nav-label">聊天行为</div>
       <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true">◈</span>二代仿真<span class="nav-note">V2</span></button>
+      <button data-view="tasks" class="nav-item"><span class="nav-icon" aria-hidden="true">⏱</span>定时任务</button>
       <button data-view="social-v1" class="nav-item"><span class="nav-icon" aria-hidden="true">◇</span>一代仿真<span class="nav-note">V1</span></button>
       <button data-view="slang" class="nav-item"><span class="nav-icon" aria-hidden="true">▤</span>黑话词库</button>
       <div class="nav-label">管理</div>
@@ -1785,7 +1786,7 @@ button:active:not(:disabled) {
       <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" aria-label="刷新控制台状态" title="刷新状态">↻</button></div>
     </header>
     <main id="mainContent" tabindex="-1">
-      <div class="page-heading"><div><div class="eyebrow">QQ 桥接 / 控制台</div><h1 id="pageTitle">让每一次连接，都自然发生。</h1><p id="pageDescription">掌握桥接状态，轻松管理你的 QQ 智能伙伴。</p></div>
+      <div class="page-heading"><div><div class="eyebrow">QQ BRIDGE / CONSOLE</div><h1 id="pageTitle">让每一次连接，都自然发生。</h1><p id="pageDescription">掌握桥接状态，轻松管理你的 QQ 智能伙伴。</p></div>
         <div class="search-wrap"><label class="sr-only" for="consoleSearch">搜索功能或参数</label><input id="consoleSearch" type="search" placeholder="搜索功能或参数…" autocomplete="off" aria-controls="searchResults" aria-expanded="false"><div id="searchResults" class="search-results" hidden></div></div>
       </div>
       <div id="connectionAlert" class="connection-alert" role="alert" hidden></div>
@@ -1819,6 +1820,15 @@ button:active:not(:disabled) {
       <h2>挂起审批 / 提问</h2>
       <div id="pendingList">加载中…</div>
     </section>
+<section data-page="overview" class="card span-all">
+  <h2>模块健康</h2>
+  <details><summary>最近二代消息走向</summary><button type="button" id="turnDiagnosticsRefresh">读取最近记录</button><pre id="turnDiagnosticsRows">按需读取；只显示本次桥接启动后的记录，不含聊天正文或账号。</pre><div class="meta">快线显示网关回执；满血只显示已关联回合的工具返回，工具成功不等于对方已收到。</div></details>
+  <details id="moduleHealthPanel"><summary>查看各模块和最近模型调用</summary>
+    <button type="button" id="moduleHealthRefresh">刷新</button>
+    <pre id="moduleHealthText" aria-live="polite">展开后读取</pre>
+    <div class="meta">QQ 接入详查 SnowLuma；费用与逐轮统计用现有「Token 用量」页面。打开本卡不发起模型请求。</div>
+  </details>
+</section>
 <section id="section-activity" data-page="overview" class="card">
       <h2>活动日志（最近 100 条）</h2>
       <pre id="activity">（空）</pre>
@@ -1889,7 +1899,7 @@ button:active:not(:disabled) {
       <textarea id="simPromptText" class="code-area" spellcheck="false" readonly></textarea>
       <div class="row" style="margin-top:8px">
         <button id="simPromptEdit">编辑</button>
-        <button id="simPromptSave" disabled>保存并同步到 DSH</button>
+        <button id="simPromptSave" disabled>保存并生成预设</button>
         <button id="simPromptRestore">还原上次备份</button>
         <button id="simPromptCancel" disabled>取消编辑</button>
         <span class="meta" id="simPromptMsg"></span>
@@ -2049,11 +2059,18 @@ button:active:not(:disabled) {
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getSelfImage"> <span><b>qq_get_self_image</b><span class="meta">查看自己的默认 Q 版形象图片</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="stickerNote"> <span><b>qq_sticker_note</b><span class="meta">给表情记录本地含义/标签/用法</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="setStickerRemark"> <span><b>qq_set_sticker_remark</b><span class="meta">修改 QQ 官方表情备注（默认禁用，慎用）</span></span></label>
-        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="sendVoice"> <span><b>qq_send_voice / qq_list_voices</b><span class="meta">发送语音条（只能发语音库里的音频；偶然而为的强表达）</span></span></label>
+        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="sendVoice"> <span><b>qq_send_voice / qq_list_voices</b><span class="meta">发送库内成品，或在合成服务可用时现场合成</span></span></label>
       </div>
       <div class="meta" style="margin-top:6px">二代黑话学习：AI 可用 <code>qq_slang_submit</code> 提交陌生词，也可由桥接自动提取；管理员在「黑话词库」页面筛选确认后，词条会自动写入黑话提示词并注入 <code>qq_get_prompt</code> 与后续唤醒。</div>
 
       </div></details>
+<details class="settings-group" id="mediaCapabilities"><summary>媒体能力</summary><div class="settings-content">
+  <label><input type="checkbox" data-v2-tool="sendImage"> 满血生图（qq_draw）</label>
+  <label><input type="checkbox" data-v2-tool="sendSvg"> SVG 图像／动画（qq_svg）</label>
+  <div class="meta">使用「保存当前参数」提交；当前桥接将校验新值，DSH 工具清单需刷新。快线生图有独立入口，这两个开关不控制它。</div>
+  <button type="button" id="mediaCapsRefresh">刷新媒体状态</button>
+  <pre id="mediaCapsStatus" aria-live="polite">展开后读取</pre>
+</div></details>
 <details class="settings-group"><summary>语音库与语音发送（调试）</summary><div class="settings-content">
       <div class="meta" style="margin-bottom:8px">
         语音库目录：<code>qq-bridge/audio/</code>（改 <code>socialV2.voice.dir</code> 可换）。把音频文件丢进去即可被 AI 用 <code>qq_send_voice</code> 发出；
@@ -2302,6 +2319,40 @@ button:active:not(:disabled) {
       <div class="meta" style="margin-top:4px">修改上面任意推荐/默认参数后，必须点这个按钮才会持久化；保存后会自动应用到仍使用默认唤醒配置的会话，重启后仍然保留。</div>
 
       </div></section>
+<section id="section-tasks" data-page="tasks" class="card span-all">
+      <h2>定时任务</h2>
+      <div class="meta">任务到点会<b>唤醒 AI</b>，由它自己判断要不要说话——群里没人、话题不合适时它可以只标已读然后继续潜水。所以这是「定时提醒 AI 做某件事」，不是「定时硬发消息」。<br><b>AI 不能创建任务</b>，只能由管理员在这里配置（防止群友诱导 AI 定时刷屏）。</div>
+
+      <div class="save-bar">
+        <div class="row" style="align-items:flex-end;flex-wrap:wrap;gap:8px">
+          <label style="display:flex;flex-direction:column;gap:2px"><span class="meta">任务 ID</span><input type="text" id="taskIdInput" placeholder="morning-check" style="width:150px"></label>
+          <label style="display:flex;flex-direction:column;gap:2px"><span class="meta">目标会话</span><input type="text" id="taskKeyInput" placeholder="group:902718586" style="width:170px"></label>
+          <label style="display:flex;flex-direction:column;gap:2px"><span class="meta">cron（分 时 日 月 周）</span><input type="text" id="taskCronInput" placeholder="0 8 * * *" style="width:170px"></label>
+          <label style="display:flex;flex-direction:column;gap:2px"><span class="meta">抖动（毫秒，0=不抖）</span><input type="text" id="taskJitterInput" placeholder="120000" style="width:120px"></label>
+          <label style="display:flex;flex-direction:column;gap:2px"><span class="meta">关机补跑</span><select id="taskCatchUpInput" style="width:110px"><option value="skip">跳过</option><option value="fire">补一次</option></select></label>
+          <button id="taskAddBtn" style="font-weight:bold">保存任务</button>
+          <span class="meta" id="taskMsg"></span>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <textarea id="taskPromptInput" rows="2" style="flex:1;min-width:320px" placeholder="任务内容（AI 醒来后看到的指令），例如：看看昨晚聊天有没有能接的话题；没有就安静收尾。"></textarea>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <span class="meta" id="taskCronText">（填好 cron 会显示中文解释）</span>
+        </div>
+      </div>
+
+      <div id="taskList" class="meta" style="margin-top:10px">正在读取任务…</div>
+
+      <details style="margin-top:10px"><summary class="meta">任务是怎么工作的</summary>
+        <div class="meta" style="margin-top:6px;line-height:1.7">
+          · cron 五段式：<code>分 时 日 月 周</code>，例 <code>0 8 * * *</code> 每天 8 点；<code>*/30 * * * *</code> 每 30 分钟；<code>30 9 * * 1-5</code> 工作日 9:30。<br>
+          · 到点后走唤醒流程，AI 会收到一段「定时任务」提示，它自己决定发不发消息。<br>
+          · <b>抖动</b>：在计划时间后随机推迟 0~N 毫秒，避免每次整点触发显得机械。<br>
+          · <b>关机补跑</b>：桥接重启时如果错过了这次触发，<code>跳过</code> 就直接算下一个周期，<code>补一次</code> 会立刻补上（长假后突然刷屏的风险要自己权衡）。<br>
+          · 全局限频：一小时内最多唤醒 <span id="taskMaxPerHour">3</span> 次，超出的任务会被推迟而不是丢弃。
+        </div>
+      </details>
+</section>
 <section id="section-slang" data-page="slang" class="card span-all">
       <h2>群聊黑话 / 网络用语库</h2>
       <div class="meta">DSH 会从群聊中自动提取疑似黑话候选；二代仿真模式下 AI 也可用 <code>qq_slang_submit</code> 主动提交陌生词。候选可批量送 DSH 深度联网研究，研究结果回到控制台由你删改修正后转正；确认后的词条会写入“黑话提示词”，注入一代/二代 AI 的聊天上下文，成为 AI 可查询和使用的记忆。</div>
@@ -2461,6 +2512,11 @@ button:active:not(:disabled) {
       </div>
       <div class="meta">静默时群友消息不投递 agent，仅管理员可对话。</div>
     </section>
+<section data-page="overview" class="card span-all">
+<details><summary>快线文本模型顺序</summary><div class="meta">只调已配置的快线文本线路。顺序第一项优先；专用群、拍一拍、SVG 选路不变。恢复默认即恢复原顺序。</div>
+<select id="fastTextScope"><option value="group">普通群聊</option><option value="private">私聊</option></select> <button id="fastTextReload" type="button">读取线路</button>
+<div id="fastTextRows"></div><button id="fastTextReset" type="button" disabled>恢复默认顺序</button> <button id="fastTextSave" type="button" disabled>保存顺序</button><span id="fastTextStatus" class="meta"></span>
+</details></section>
 <section id="section-dsh" data-page="overview" class="card span-all">
       <h2 data-note="下一条消息生效">DSH 模型与思考强度</h2>
       <div class="meta">模型：<span id="dshModelText">-</span> ｜ 提供方：<span id="dshProviderText">-</span></div>
@@ -2494,7 +2550,7 @@ button:active:not(:disabled) {
       <div id="snowlumaWarn" style="display:none;margin-top:10px;padding:8px 10px;border-left:3px solid var(--warn,#d08700);background:rgba(208,135,0,.08)">
         <b>⚠️ QQ 网关连着，但收不到 QQ 的数据</b>
         <div class="meta" style="margin:4px 0" id="snowlumaWarnHint"></div>
-        <div class="meta" id="snowlumaWarnDiag">最近一个上游事件包：<b id="snowlumaWarnPkt">未知</b>；SnowLuma 自评接收链路 good=<b id="snowlumaWarnGood">未知</b>。</div>
+        <div class="meta" id="snowlumaWarnDiag">最近一个上游事件包：<b id="snowlumaWarnPkt">unknown</b>；SnowLuma 自评接收链路 good=<b id="snowlumaWarnGood">unknown</b>。</div>
         <div class="meta" style="margin:4px 0">这是 <b>SnowLuma 自己那边</b>的问题：它的 <code>[Hook]</code> 没能从 QQ 客户端取到数据，所以桥接的 WebSocket 连上了却始终没有内容可收。桥接没有原生 / 注入组件，也不改 SnowLuma，一条上游事件包都不会替你凭空造出来。</div>
         <div class="meta">排查：打开 SnowLuma 的 <code>logs/snowluma-*.log</code>，搜 <code>[Hook]</code>，看有没有 <code>receive path stale</code> / <code>process enumeration timed out</code> 这类行；顺带考虑<b>升级 SnowLuma</b>（新版运行时对 hook 的兜底更好）。桥接这边不用重启。</div>
       </div>
@@ -2609,7 +2665,7 @@ button:active:not(:disabled) {
     </section>
       </div>
       <div class="overview-footnote" data-page="overview"><span id="accessSummary">正在读取访问范围…</span><button class="text-button" data-view="access">管理访问范围 →</button></div>
-      <footer class="page-footer"><span>QQ 桥接 · 连接日常，保持自主</span><span id="lastUpdated">等待首次同步</span></footer>
+      <footer class="page-footer"><span>QQ Bridge · 连接日常，保持自主</span><span id="lastUpdated">等待首次同步</span></footer>
     </main>
   </div>
       <div class="modal-overlay" id="slangModalOverlay">
@@ -2649,6 +2705,62 @@ button:active:not(:disabled) {
   }
 })();
 
+let moduleHealthPending = false;
+async function refreshModuleHealth() {
+  if (moduleHealthPending) return;
+  moduleHealthPending = true;
+  const el = document.getElementById('moduleHealthText');
+  const stamp = (value) => Number.isFinite(value) ? new Date(value).toLocaleString() : '—';
+  const states = { up:'正常', down:'断开', degraded:'降级', disabled:'已关闭', unknown:'未知', unconfigured:'未配置', unprobed:'未探测', cold:'待唤醒', low:'空间偏低' };
+  const names = { bridge:'桥接', dsh:'DSH 连接', snowluma:'QQ 接入', image:'生图服务', tts:'语音合成', asrProxy:'ASR 代理（探测）', stateDisk:'状态盘', fast:'快速回复', agent:'满血模型', 'agent-turn':'满血回合', vision:'独立视觉', asr:'桥接听写', video:'视频抽帧' };
+  try {
+    const r = await api('/api/console/observability');
+    if (!r.ok) throw new Error(r.error || '读取失败');
+    const lines = r.modules.map((x) => (names[x.id] || x.id) + '：' + (states[x.state] || '未知') + '｜采集 ' + stamp(x.sampledAt) + '｜最近正常 ' + stamp(x.lastSuccessAt));
+    lines.push('', '自动听写：' + (r.autoAsr ? '已启用（以识别结果为准）' : '关闭') + '｜手动转写：' + (r.manualAsr ? '已启用' : '不可用'));
+    lines.push('', '自桥接启动以来的模型/工具采样：');
+    for (const c of r.calls) lines.push((names[c.id] || c.id) + '：' + (c.latest ? c.latest.status + ' @ ' + stamp(c.latest.at) + (c.latest.ms === null ? '' : ' · ' + c.latest.ms + ' ms') + '｜最近成功 ' + stamp(c.successAt) + '｜最近异常 ' + stamp(c.failureAt) : '暂无采样'));
+    el.textContent = lines.join('\n');
+  } catch (error) { el.textContent = '健康数据读取失败：' + (error?.message || error); }
+  finally { moduleHealthPending = false; }
+}
+document.getElementById('moduleHealthRefresh').addEventListener('click', refreshModuleHealth);
+(() => {
+  const scope=document.getElementById('fastTextScope'), host=document.getElementById('fastTextRows'), status=document.getElementById('fastTextStatus'), save=document.getElementById('fastTextSave'), reset=document.getElementById('fastTextReset');
+  let current=null, order=[], ticket=0;
+  function render(){ host.replaceChildren(); save.disabled=!current||order.length<2; reset.disabled=save.disabled; if(!current)return; for(const [i,id] of order.entries()){const row=document.createElement('div');row.textContent=(i===0?'首选：':'备用 '+i+'：')+current.configured[id].model+' '; for(const [delta,label] of [[-1,'上移'],[1,'下移']]){const button=document.createElement('button');button.type='button';button.textContent=label;button.disabled=i+delta<0||i+delta>=order.length;button.addEventListener('click',()=>{[order[i],order[i+delta]]=[order[i+delta],order[i]];render();});row.append(button);}host.append(row);} }
+  async function load(){const t=++ticket,s=scope.value; current=null;render();status.textContent='读取中';try{const r=await api('/api/console/fast-text-order');if(t!==ticket)return;if(!r.ok||!r.scopes?.[s])throw Error(); current=r.scopes[s];order=[...current.order];render();status.textContent='';}catch{if(t===ticket)status.textContent='线路读取失败';}}
+  document.getElementById('fastTextReload').addEventListener('click',load);scope.addEventListener('change',load);reset.addEventListener('click',()=>{order=current.configured.map(x=>x.slot);render();});
+  save.addEventListener('click',async()=>{if(!current)return;const t=++ticket,s=scope.value;save.disabled=true;try{const r=await api('/api/console/fast-text-order','POST',{scope:s,models:current.configured.map(x=>x.model),order});if(t!==ticket)return;if(!r.ok)throw Error(r.error||'保存失败');current=r.scopes[s];order=[...current.order];status.textContent='已保存并回读，下个快线文本回合采用';}catch(e){if(t===ticket)status.textContent=e.message||'保存失败';}finally{if(t===ticket)render();}});
+})();
+document.getElementById('turnDiagnosticsRefresh').addEventListener('click', async () => {
+  const el = document.getElementById('turnDiagnosticsRows');
+  try {
+    const r = await api('/api/console/turn-diagnostics');
+    if (!r.ok) throw Error();
+    el.textContent = r.rows.map(x => '#' + x.id + ' ' + (x.kind === 'private' ? '私聊' : '群聊') + ' · ' + new Date(x.steps[0].at).toLocaleTimeString() + ' · ' + x.steps.map(y => y.stage + ':' + y.result).join(' → ')).join('\n') || '暂无记录';
+  } catch { el.textContent = '读取消息走向失败'; }
+});
+async function refreshMediaCapabilities() {
+  const el = document.getElementById('mediaCapsStatus');
+  try {
+    const r = await api('/api/console/media');
+    if (!r.ok) throw Error(r.error || '读取失败');
+    const img = r.image;
+    el.textContent = [
+      '快线生图：独立入口',
+      img.state === 'up' ? '生图模型：' + Object.entries(img.modes).map(([k,v]) => k + '=' + (v || '未知')).join('；') : '生图服务：探测未通过',
+      '备用顺序：' + (img.fallback?.join(' → ') || '无可用读数'),
+      '独立识图：' + (r.vision ? '启用' : '关闭') + '｜语音合成：' + (r.voice ? '已配置启用' : '关闭'),
+      '自动听写：' + (r.autoAsr ? '已配置启用' : '关闭') + '｜手动转写：关闭',
+      '最近媒体操作（快线生图与 SVG；满血生图见工具日志）：',
+      ...(r.recent || []).map(x => new Date(x.at).toLocaleTimeString() + ' #' + x.id + ' ' + x.kind + ' · ' + x.steps.map(y => y.stage + ': ' + y.result).join(' → ')),
+    ].join('\n');
+  } catch { el.textContent = '读取媒体状态失败'; }
+}
+document.getElementById('mediaCapsRefresh').addEventListener('click', refreshMediaCapabilities);
+document.getElementById('mediaCapabilities').addEventListener('toggle', e => { if (e.currentTarget.open) void refreshMediaCapabilities(); });
+document.getElementById('moduleHealthPanel').addEventListener('toggle', (e) => { if (e.currentTarget.open) void refreshModuleHealth(); });
 async function api(path, method, body, _retried = 0) {
   const headers = body ? {'content-type':'application/json'} : {};
   const token = localStorage.getItem('consoleToken');
@@ -2936,11 +3048,11 @@ async function refreshSimPrompt() {
     setSimMsg('');
     const status = r.status || {};
     document.getElementById('simPromptStatus').textContent =
-      `${status.label || simPromptPreset} · ${r.chars} 字符${status.installed ? ' · 已同步到 DSH' : ' · 尚未同步到 DSH'}`;
+      `${status.label || simPromptPreset} · ${r.chars} 字符${status.synced ? ' · 生成文件与 DSH 安装路径一致' : ' · 源、生成物或 DSH 安装需同步'}`;
     document.getElementById('simPromptWarnings').textContent = (r.warnings || []).length
       ? '⚠️ ' + r.warnings.join('；') : '';
     document.getElementById('simPromptRestart').textContent =
-      '改动写入该代预设的源文件并同步到 DSH 的 preset 目录；preset 由 DSH 在会话创建时装配，因此新会话会自动用新版，正在进行的 QQ 会话需重置该会话或重启 DSH。';
+      '保存会更新源和生成文件。若 DSH 的安装路径指向同一生成文件，重启 DSH 后加载；显示未同步时先核对安装路径。';
   } catch (error) {
     setSimMsg('读取失败：' + (error?.message ?? error), false);
   }
@@ -3096,7 +3208,7 @@ document.getElementById('newRoleContent').addEventListener('input', updateRoleEd
 // ── 仿真提示词 ──────────────────────────────────────────────────────────────
 document.getElementById('simPromptEdit').addEventListener('click', () => {
   setSimEditing(true);
-  setSimMsg('编辑中：改完点「保存并同步到 DSH」。保存会先备份，并做 YAML 与安全不变量校验。');
+  setSimMsg('编辑中：改完点「保存并生成预设」。保存会先备份，并做 YAML 与安全不变量校验。');
 });
 document.getElementById('simPromptCancel').addEventListener('click', () => {
   document.getElementById('simPromptText').value = simPromptOriginal;
@@ -3106,7 +3218,7 @@ document.getElementById('simPromptCancel').addEventListener('click', () => {
 document.getElementById('simPromptPreset').addEventListener('change', () => { refreshSimPrompt(); });
 document.getElementById('simPromptSave').addEventListener('click', async () => {
   const content = document.getElementById('simPromptText').value;
-  if (!confirm('保存会改写该代预设的源文件并同步到 DSH 的 preset 目录（新会话生效，进行中的会话需重置或重启 DSH）。确定继续？')) return;
+  if (!confirm('保存会备份并更新源文件和生成文件，不会改写独立安装副本，也不会自动重启 DSH。确定继续？')) return;
   setSimMsg('保存中…');
   const r = await api('/api/preset/sim-prompt', 'POST', { preset: simPromptPreset, content });
   if (!r.ok) { setSimMsg('❌ ' + (r.error || '保存失败'), false); return; }
@@ -3118,16 +3230,16 @@ document.getElementById('simPromptSave').addEventListener('click', async () => {
   }
   simPromptOriginal = content;
   setSimEditing(false);
-  setSimMsg(`✅ 已保存${r.synced ? '并同步到 DSH' : ''}；重启 DSH 后生效`, true);
+  setSimMsg(r.synced ? '✅ 已保存并生成；重启 DSH 后加载' : '✅ 源与生成文件已保存；请核对 DSH 安装路径', true);
   document.getElementById('simPromptWarnings').textContent = (r.warnings || []).length ? '⚠️ ' + r.warnings.join('；') : '';
-  document.getElementById('simPromptStatus').textContent = `${r.status?.label || simPromptPreset} · ${content.length} 字符 · 已保存，待重启 DSH`;
+  document.getElementById('simPromptStatus').textContent = `${r.status?.label || simPromptPreset} · ${content.length} 字符 · ${r.synced ? '文件已对齐，待加载' : '待核对 DSH 安装'}`;
 });
 document.getElementById('simPromptRestore').addEventListener('click', async () => {
   if (!confirm('还原到该代预设上一次保存前的备份？当前改动会丢失（原文件会先自动备份）。')) return;
   const r = await api('/api/preset/sim-prompt/restore', 'POST', { preset: simPromptPreset });
   if (!r.ok) { setSimMsg('❌ ' + (r.error || '还原失败'), false); return; }
-  setSimMsg(`✅ 已还原（${r.restoredFrom}）；重启 DSH 后生效`, true);
-  refreshSimPrompt();
+  await refreshSimPrompt();
+  setSimMsg(r.unchanged ? '备份与当前文件一致，未写入' : r.synced ? '✅ 已还原并生成；重启 DSH 后加载' : '✅ 源与生成文件已还原；请核对 DSH 安装路径', true);
 });
 
 // ── 人格注入上限 ────────────────────────────────────────────────────────────
@@ -3842,6 +3954,122 @@ document.getElementById('v2ConfigSave').addEventListener('click', saveV2Config);
 document.getElementById('v2ConfigSaveTop').addEventListener('click', saveV2Config);
 document.getElementById('voiceRefreshBtn').addEventListener('click', () => loadVoiceLibrary(true));
 document.getElementById('voiceSendBtn').addEventListener('click', sendVoiceFromConsole);
+
+// ── 定时任务 ──────────────────────────────────────────────────────────────
+// 任务是「唤醒 AI 并告诉它该做什么」，由 AI 自己决定发不发消息。
+// 这里的界面只做增删查改 + 手动试跑，不直接发消息到群里。
+function fmtTs(ms) {
+  if (!ms) return '—';
+  const d = new Date(ms), diff = Date.now() - ms;
+  const clock = d.toLocaleTimeString('zh-CN', { hour12: false });
+  if (diff < 60000) return `${clock}（刚刚）`;
+  if (diff < 3600000) return `${clock}（${Math.round(diff / 60000)} 分钟前）`;
+  if (diff < 0) return `${clock}（${Math.round(-diff / 60000)} 分钟后）`;
+  return `${d.toLocaleDateString('zh-CN')} ${clock}`;
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+async function loadTasks() {
+  const box = document.getElementById('taskList');
+  try {
+    const r = await api('/api/socialV2/tasks');
+    const tasks = Array.isArray(r.tasks) ? r.tasks : [];
+    const mh = document.getElementById('taskMaxPerHour');
+    if (mh) mh.textContent = r.scheduler?.maxPerHour ?? 3;
+    if (!tasks.length) { box.textContent = '还没有定时任务。'; return; }
+    box.innerHTML = '';
+    const table = document.createElement('table');
+    table.innerHTML = '<tr><th>ID</th><th>目标</th><th>时间</th><th>内容</th><th>最近 / 下次</th><th>操作</th></tr>';
+    for (const t of tasks) {
+      const tr = document.createElement('tr');
+      const timeCell = `${esc(t.cronText || t.cron)}<div class="meta" style="font-size:11px">${esc(t.cron)}</div>`;
+      const nextCell = `上次 ${fmtTs(t.lastRunAt)}<div class="meta" style="font-size:11px">下次 ${fmtTs(t.nextRunAt)}</div>`
+        + (t.lastStatus ? `<div class="meta" style="font-size:11px">${esc(t.lastStatus)}</div>` : '');
+      tr.innerHTML = `<td>${esc(t.id)}${t.enabled ? '' : ' <span class="meta">（停用）</span>'}</td>`
+        + `<td>${esc(t.key)}</td>`
+        + `<td>${timeCell}</td>`
+        + `<td style="max-width:300px">${esc(t.prompt)}</td>`
+        + `<td>${nextCell}</td>`
+        + `<td style="white-space:nowrap">
+             <button data-task-trigger="${esc(t.id)}">立刻试跑</button>
+             <button data-task-toggle="${esc(t.id)}" data-enabled="${t.enabled}">${t.enabled ? '停用' : '启用'}</button>
+             <button data-task-del="${esc(t.id)}">删除</button>
+           </td>`;
+      table.appendChild(tr);
+    }
+    box.appendChild(table);
+  } catch (e) {
+    box.textContent = '读取任务失败：' + (e.message || e);
+  }
+}
+async function saveTaskFromConsole() {
+  const msg = document.getElementById('taskMsg');
+  const id = document.getElementById('taskIdInput').value.trim();
+  const key = document.getElementById('taskKeyInput').value.trim();
+  const cron = document.getElementById('taskCronInput').value.trim();
+  const prompt = document.getElementById('taskPromptInput').value.trim();
+  if (!id || !key || !cron || !prompt) { msg.textContent = 'ID / 目标 / cron / 内容 都要填'; msg.className = 'meta err'; return; }
+  try {
+    const r = await api('/api/socialV2/tasks', 'POST', {
+      id, key, cron, prompt,
+      catchUp: document.getElementById('taskCatchUpInput').value,
+      jitterMs: Number(document.getElementById('taskJitterInput').value) || 0
+    });
+    msg.textContent = `已保存，${r.task?.cronText || cron}`;
+    msg.className = 'meta ok';
+    ['taskIdInput', 'taskCronInput', 'taskPromptInput'].forEach((i) => { document.getElementById(i).value = ''; });
+    document.getElementById('taskJitterInput').value = '';
+    loadTasks();
+  } catch (e) {
+    msg.textContent = '保存失败：' + (e.message || e);
+    msg.className = 'meta err';
+  }
+}
+// cron 实时预览：填了就 dryRun 一次（不写入），拿回中文时间说明。
+let cronPreviewTimer = null;
+document.getElementById('taskCronInput').addEventListener('input', () => {
+  clearTimeout(cronPreviewTimer);
+  const el = document.getElementById('taskCronText');
+  cronPreviewTimer = setTimeout(async () => {
+    const cron = document.getElementById('taskCronInput').value.trim();
+    if (!cron) { el.textContent = '（填好 cron 会显示中文解释）'; return; }
+    try {
+      const r = await api('/api/socialV2/tasks', 'POST', { id: 'preview', key: 'group:1', cron, prompt: 'preview', dryRun: true });
+      el.textContent = '解释：' + (r.cronText || cron);
+    } catch (e) {
+      el.textContent = 'cron 无效：' + (e.message || e);
+    }
+  }, 400);
+});
+document.getElementById('taskAddBtn').addEventListener('click', saveTaskFromConsole);
+document.getElementById('taskList').addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-task-trigger],button[data-task-del],button[data-task-toggle]');
+  if (!btn) return;
+  const msg = document.getElementById('taskMsg');
+  try {
+    if (btn.dataset.taskTrigger) {
+      const r = await api('/api/socialV2/tasks/trigger', 'POST', { id: btn.dataset.taskTrigger });
+      msg.textContent = `${btn.dataset.taskTrigger}：${r.status || '已触发'}`;
+      msg.className = 'meta';
+    } else if (btn.dataset.taskDel) {
+      if (!confirm(`确定删除任务 ${btn.dataset.taskDel}？`)) return;
+      await api('/api/socialV2/tasks?id=' + encodeURIComponent(btn.dataset.taskDel), 'DELETE', {});
+      msg.textContent = '已删除';
+      msg.className = 'meta';
+    } else if (btn.dataset.taskToggle) {
+      const cur = taskListCache.find((t) => t.id === btn.dataset.taskToggle);
+      if (!cur) return;
+      await api('/api/socialV2/tasks', 'POST', { ...cur, enabled: btn.dataset.enabled !== 'true' });
+      msg.textContent = `${btn.dataset.taskToggle} 已${btn.dataset.enabled === 'true' ? '停用' : '启用'}`;
+      msg.className = 'meta';
+    }
+    loadTasks();
+  } catch (e) {
+    msg.textContent = '操作失败：' + (e.message || e);
+    msg.className = 'meta err';
+  }
+});
 async function refreshV2Activity() {
   try {
     const r = await api('/api/socialV2/activity');
@@ -4428,6 +4656,7 @@ const consolePages = {
   sessions: ['会话与审批', '让每一段对话，都有迹可循。', '查看 QQ 与 DSH 的会话映射，以及等待你回复的审批和提问。'],
   persona: ['人格与角色', '给你的伙伴，一点独特个性。', '选择已有角色，或用自己的语言写下新的性格与表达方式。'],
   'social-v2': ['二代仿真', '自主参与，恰到好处。', '管理 AI 的工具、唤醒与发言节奏。展开需要调整的分组，修改后保存参数。'],
+  tasks: ['定时任务', '在对的时间，做对的事。', '配置定时唤醒 AI 的任务；它到点后自己判断要不要说话。AI 不能创建任务。'],
   'social-v1': ['一代仿真', '为自然对话，设定合适的节奏。', '调整参与概率、活跃周期和分条发送；所有配置项完整保留。'],
   slang: ['黑话词库', '读懂群聊里的，言外之意。', '从候选到确认，让 AI 逐渐熟悉大家的表达习惯。'],
   usage: ['令牌与花费', '每一次思考，都算得清楚。', '实时查看 AI 的 token 消耗与花费，可下钻到每个群、每个好友、每一轮对话。'],
@@ -4462,6 +4691,8 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   closeConsoleSearch();
   // 语音库按需加载：进入二代仿真页时才探测（避免每次开控制台都压网关）。
   if (page === 'social-v2' && typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
+  // 定时任务同样按需加载。
+  if (page === 'tasks' && typeof loadTasks === 'function') loadTasks();
   if (focus) {
     document.getElementById('mainContent').focus({ preventScroll: true });
     document.getElementById(target || 'mainContent')?.scrollIntoView({ block: 'start', behavior: 'instant' });

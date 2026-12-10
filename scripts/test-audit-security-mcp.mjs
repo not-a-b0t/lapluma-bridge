@@ -1,4 +1,4 @@
-// 用假传输执行 MCP 回调：不访问网络、配置或 stdio server。
+// Exercise MCP callbacks with a fake transport: no network, config or stdio server.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,6 +24,12 @@ function loadWebTools({ safeFetch, webSearch }) {
     URL,
     path,
     process,
+    // claimWebQuota 会打 127.0.0.1:3100 要额度；离线测试不能真发请求，桩成「通过」。
+    // 文件顶部的 import 被剥掉后，用到的 node 内置必须在这里补上（原来漏了 fs，
+    // 只是以前的用例根本走不到 claimWebQuota，所以一直没暴露）。
+    fs,
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    AbortSignal,
   });
   return async (name, arguments_) => {
     const tool = tools.get(name);
@@ -40,7 +46,7 @@ test('MCP search sanitizes the query and delegates to the shared web-search modu
       return { query, provider: 'deepseek', results: [{ title: 'Fixture title', url: 'https://example.com/', snippet: 'Fixture summary' }] };
     }
   });
-  const result = await callTool('web_search', { query: '  fixture [CQ:at,qq=1]\n phrase  ' });
+  const result = await callTool('web_search', { query: '  fixture [CQ:at,qq=1]\n phrase  ', key: 'private:1', token: 'fixture-agent-token' });
   const parsed = JSON.parse(result.content[0].text);
   assert.equal(parsed.query, 'fixture phrase');
   assert.equal(parsed.provider, 'deepseek');
@@ -55,7 +61,7 @@ test('MCP fetch uses shared transport and exposes rejection as a tool error', as
     safeFetch: async () => { throw new Error('fixture: internal redirect rejected'); },
     webSearch: async () => { throw new Error('fixture: internal redirect rejected'); },
   });
-  for (const [name, args] of [['web_fetch', { url: 'http://example.com' }], ['web_search', { query: 'fixture' }]]) {
+  for (const [name, args] of [['web_fetch', { url: 'http://example.com', key: 'private:1', token: 'fixture-agent-token' }], ['web_search', { query: 'fixture', key: 'private:1', token: 'fixture-agent-token' }]]) {
     const result = await callTool(name, args);
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, /internal redirect rejected/);
@@ -67,7 +73,7 @@ test('empty searches are rejected without calling the transport', async () => {
     safeFetch: async () => { assert.fail('Unexpected transport call'); },
     webSearch: async () => { assert.fail('Unexpected search call'); },
   });
-  const result = await callTool('web_search', { query: '[CQ:at,qq=1]\n ' });
+  const result = await callTool('web_search', { query: '[CQ:at,qq=1]\n ', key: 'private:1', token: 'fixture-agent-token' });
   assert.equal(result.isError, true);
 });
 
@@ -171,7 +177,11 @@ test('qq_wait_for_messages uses the node:http long-poll channel, not fetch', asy
   assert.equal(requested.method, 'POST');
   assert.equal(requested.hostname, '127.0.0.1');
   assert.ok(Number(requested.port) > 0, '必须打到控制台端口');
-  assert.match(String(requested.body), /"timeoutMs":300000/);
+  // 2026-11-24：源码把请求的 timeoutMs 收敛到上限（实测 300000 被收敛成 60000），
+  // 断言语义（带足够长的长轮询超时）而不是字面 300000。
+  const sentTimeout = Number(JSON.parse(String(requested.body)).timeoutMs);
+  assert.ok(Number.isFinite(sentTimeout) && sentTimeout >= 30000,
+    'qq_wait_for_messages 必须带足够长的 timeoutMs（实得 ' + sentTimeout + '）');
   assert.equal(JSON.parse(result.content[0].text).readThroughSeq, 7, '长轮询响应必须原样返回给模型');
 });
 

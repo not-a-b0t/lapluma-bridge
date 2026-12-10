@@ -66,6 +66,15 @@ docs/guides/VOICE.md
 # 语音库（用户个人音频素材，config.json 的 socialV2.voice.dir 指向此处）
 audio/
 
+# 服务器互操作：B 站扫码凭据 / 图片服务的本地线路配置（含真实 apiKey）
+dsh-tools/bili-brief/credentials.json
+img/api.json
+
+# 服务器运行时产物（图片、漫画输出、临时仿真目录，不入库）
+img/
+comic-out/
+tmp-sim/
+
 
 # ── 本机一次性补丁脚本与备份（含本机路径 / 历史快照，不进仓库）──────────────
 /patch-*.py
@@ -81,3 +90,47 @@ audio/
 /song-sync.js
 /wake-keywords.js
 /songs-meta.json
+
+# === 本次全量覆盖前必须追加 ===
+# 若决定不公开立绘素材：
+roles/refs/
+_cold-backup/
+_trash-*/
+vendor/
+.release-*/
+.seg-stage-*/
+backup-pre-a5/
+tmp-kb/
+tmp-stage/
+data/
+/tmp-*
+/run-*
+/probe-*
+/kb-e2e.mjs
+/ag-*.mjs
+/notify-qq.mjs
+/vacuum.mjs
+/listpresets.mjs
+/dsh-config-editor-boot-alias.mjs
+/open-*-panel*.ps1
+/restart-explorer.ps1
+/lapluma-doctor.ps1
+/lapluma-install.ps1
+/cold-backup.ps1
+/start-bridge-now.cmd
+*.new
+*.pre-bili-brief
+*.new.md
+plugins/*/_bak-*/
+docs/*.md.bak-*
+
+# 一次性的 probe / 调试脚本（含真实 sk- 密钥与硬编码 apiKey）
+/scripts/probe.mjs
+/scripts/probe-harness.mjs
+/scripts/runnerCup*.cjs
+/scripts/tmp-*
+/scripts/tmp-debug-task.mjs
+# .bak2-* 这类三段命名不在 *.bak-* 规则里
+*.bak2*
+# 内部 API 文档（含 7 处真实 QQ/群号，需脱敏后再入库）
+/docs/lapluma-api-v1.md

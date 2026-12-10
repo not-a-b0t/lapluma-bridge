@@ -1,0 +1,17 @@
+{
+  "id": "lapluma-bridge",
+  "name": "La Pluma 桥接面板",
+  "version": "1.0.0",
+  "description": "把羽毛笔（qq-bridge :3100）的 7 个面板接口代理到 AgentSoul，复用同一套契约。",
+  "category": "integration",
+  "main": "index.mjs",
+  "enabled": true,
+  "capabilities": [
+    "route"
+  ],
+  "requires": [],
+  "meta": {
+    "target": "qq-bridge:3100",
+    "contract": "lapluma-api-v1"
+  }
+}

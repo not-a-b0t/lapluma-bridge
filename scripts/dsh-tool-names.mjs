@@ -28,6 +28,47 @@ export function dshPackagesDir() {
   return process.env.DSH_TOOL_PACKAGES || path.join(dshModulesDir(), '@deepseek-ai');
 }
 
+/**
+ * 所有已知的 `@deepseek-ai` 包目录（多根）。
+ *
+ * 为什么需要多根：`dshModulesDir()` 只解析到「当前 profile 的 node_modules」
+ * （如 `~/.dsh/profiles/web/node_modules`），那里装的是**按 profile 启用**的包；
+ * 而 `dsh-experimental-tool-*`（agent-team / worktree / board 等）是官方 bundle
+ * 按需装到 **DSH 安装目录**（`C:/dsh-cli` 或 `D:/dsh`）的 node_modules 里，
+ * 于是「真实存在但装在另一处」的工具名被误报成假名（2026-11-24 实测：
+ * team_task_create / terminal_open / create_worktree / session_search 全部误报）。
+ *
+ * 抽取规则不变，只是把扫描根变成多根并去重。
+ */
+export function dshPackageDirs() {
+  const dirs = new Set();
+  const push = (dir) => {
+    if (!dir) return;
+    try { if (fs.existsSync(dir)) dirs.add(path.resolve(dir)); } catch { /* ignore */ }
+  };
+  // 显式指定优先（测试/CI 用）
+  push(process.env.DSH_TOOL_PACKAGES);
+  // 主根：当前 profile 的 node_modules
+  push(path.join(dshModulesDir(), '@deepseek-ai'));
+  // 所有 profile（多 profile 时工具面可能不同）
+  const home = process.env.DSH_HOME
+    || (process.env.USERPROFILE ? path.join(process.env.USERPROFILE, '.dsh') : null);
+  if (home) {
+    const profiles = path.join(home, 'profiles');
+    let entries = [];
+    try { entries = fs.readdirSync(profiles, { withFileTypes: true }); } catch { entries = []; }
+    for (const e of entries) {
+      if (e.isDirectory()) push(path.join(profiles, e.name, 'node_modules', '@deepseek-ai'));
+    }
+  }
+  // DSH 安装目录（官方 bundle 装在这里，不随 profile 走）
+  for (const root of [process.env.DSH_INSTALL_DIR, 'C:/dsh-cli', 'D:/dsh']) {
+    push(root ? path.join(root, 'node_modules', '@deepseek-ai') : null);
+  }
+  // 额外目录（分号分隔，给非标安装留口子）
+  for (const extra of String(process.env.DSH_TOOL_EXTRA_DIRS || '').split(';')) push(extra.trim() || null);
+  return [...dirs];
+}
 /** 用户安装的第三方插件目录（也会注册工具：plugin-guard / 超级注入器等）。 */
 export function dshPluginDirs() {
   const home = process.env.DSH_HOME
@@ -85,8 +126,10 @@ export function collectDshToolNames({ packagesDir, pluginDirs } = {}) {
   };
 
   const roots = [];
-  const pkgRoot = packagesDir ?? dshPackagesDir();
-  if (fs.existsSync(pkgRoot)) roots.push({ dir: pkgRoot, filter: /^dsh-/ });
+  const pkgRoots = packagesDir ? [packagesDir] : dshPackageDirs();
+  for (const pkgRoot of pkgRoots) {
+    if (fs.existsSync(pkgRoot)) roots.push({ dir: pkgRoot, filter: /^dsh-/ });
+  }
   for (const dir of pluginDirs ?? dshPluginDirs()) {
     // 用户的插件目录里全是插件包（含 .bak-* 备份，也一起扫：备份里的旧名字
     // 仍然说明这个名字曾经真实存在）。

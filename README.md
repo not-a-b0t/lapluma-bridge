@@ -61,7 +61,7 @@ QQ 消息 ──► SnowLuma（OneBot v11 WS）──► 本桥接进程 ──�
 
 - **QQ 侧**：`@snowluma/sdk` 的 `SnowLumaWebSocketClient`（OneBot v11 WebSocket 客户端，自动重连）
 - **DSH 侧**：适配 DSH 0.1.2 起引入、**0.2.1-rc.2 上逐项复核**的协议——用本机持久化签名密钥铸造会话 Cookie 鉴权、`/api/<namespace>/<method>` 斜杠 RPC、`/api/remote.mux` + `session/follow` 事件流（`session/control` 的队列读 `value.projections[<id>].values.inbox`，另有一元 `session/projections` 主路径）；复用 `AbstractApiClient` 传输层但不再依赖旧版 zod value schema。会话模型由桥接按 `config.json` 的 `dsh.model` 逐会话 `session.selectModel` 固定（默认 `deepseek-flash` = DeepSeek-V41-Flash，多模态）
-- **agent 自主收发 QQ**：DSH 的 MCP 客户端（`~/.dsh/profiles/web/cordis.patch.yml` 配置）接入三个 MCP server：
+- **agent 自主收发 QQ**：DSH 的 MCP 客户端（`~/.dsh/profiles/web/cordis.patch.yml` 配置）接入四个 MCP server：
   - `snowluma`（桥接自带 `src/mcp-snowluma-safe.js`）：QQ 动作**安全子集**（查状态/查群/查消息/发消息，发送强制白名单；发送工具支持可选 `replyToMessageId` 引用回复）
   - `snowluma-host`（桥接自带 `src/mcp-host-server.js`）：**只有** `snowluma_status`（只读探活 `get_login_info`）。
     ⚠️ **v0.1.5 起移除了 `start_snowluma` / `stop_snowluma`**（以及 `snowluma.allowProcessControl` 配置项）——
@@ -73,6 +73,13 @@ QQ 消息 ──► SnowLuma（OneBot v11 WS）──► 本桥接进程 ──�
     因而结果质量与 DSH 内的搜索一致、且**不再默认把群聊关键词发给 Bing**（Bing RSS 只在 DeepSeek 不可用时兜底）。
     抓取仍由桥接自己做 SSRF 校验并限制正文大小；**黑话学习默认开启**，会把群聊里提取的词条交给所选的搜索后端。
     数据出机清单见 [LICENSE](LICENSE) 的「数据出机清单」，不需要就关掉黑话自动研究（`slang.autoResearch`）或把 `webSearch.provider` 设为 `bing`。
+  - `cocktail-rag`（桥接自带 `src/mcp-cocktail-rag.js`）：**调酒知识库**，完全离线的只读 RAG，
+    提供 `cocktail_search`（按酒名/基酒/配料/口味检索配方）、`cocktail_by_ingredient`（手头有什么能调什么）、
+    `cocktail_stats`（库规模）。语料来自 [TheCocktailDB](https://www.thecocktaildb.com)（公开 API），
+    由 `scripts/build-cocktail-kb.mjs` 采集并落地成 `data/cocktail-kb.json`（623 杯 / 342 种配料，约 400 KB）；
+    **检索期不发任何网络请求**，群友问的话不会被发给第三方。中文问法靠 `src/cocktail-kb.js` 里的中→英别名词表 + BM25 处理，
+    不需要额外的 embedding 服务。重建语料：`node scripts/build-cocktail-kb.mjs`；
+    回归：`node scripts/test-cocktail-rag-mcp.mjs`（MCP 协议层冒烟）、`node scripts/eval-cocktail-kb.mjs`（检索质量人工观察）。
 - **会话模型**：每个 QQ 会话（私聊/群）对应一个独立的 DSH 会话，统一归组到「QQ 聊天」工作区（不再散落未分组）；映射持久化在 `state/sessions.json`
 - **性格定制**：QQ 会话默认使用 `qq-chat` agent preset，`reserved2` 使用 `qq-chat-v2`。DSH 0.1.7 起 preset 不再是 `~/.dsh/.agent-presets/<名>/` 目录，而是 `plugins/qq-agent-presets/` bundle 生成并插入 profile 的一条 `@deepseek-ai/dsh-agent-preset` 行（重启 DSH 后生效）；人格与默认 DSH 一致（coding agent），仅附加 QQ 场景规则；**角色扮演**是可选机制——由控制台或管理端设置 `state/current-role.json` 注入（群友无法更改）
 - **本地控制台**：桥接自带 Web 控制台 `http://127.0.0.1:3100`——左侧按操作任务分为「运行总览 / 会话与审批 / 人格与角色 / 二代仿真 / 一代仿真 / 黑话词库 / 令牌与花费 / 访问与安全 / 调试与运维 / 工具参考」十个页面，右上角搜索框可跨页定位任意功能项；支持**浅色 / 深色双主题**（顶栏一键切换，未选择时跟随系统）；切换运行模式（chat / closed-agent / reserved / reserved2）、设置角色、静默开关、查看活动日志、修改管理员/控制台令牌，全部即时生效；访问需要令牌（`config.json` 的 `consoleToken`，未配置时自动生成并打印在启动日志；控制台内可手动修改或重新生成）
@@ -92,7 +99,6 @@ QQ 消息 ──► SnowLuma（OneBot v11 WS）──► 本桥接进程 ──�
   - 支持 DSH 斜杠命令（如 `/model`）与 `/reset`（重置会话上下文）
   - 群聊引用/回复会解析成「被引用人 + 原文」注入 DSH（如 `[引用 Derp：El Psy Kongroo是啥]机关的走狗`），让 AI 判断这句话是对谁说的，不会把群友之间引用第三方的对话误当成指向自己；引用机器人自己时会被视为必回
   - **图片/表情（含动图 GIF）**：表情包优先走 QQ 的 CDN 直链，`get_image` 失败时用 `emoji_id` 推出 CDN 地址兜底；媒体元数据保留 `emoji_id`/`summary`/`sub_type` 等字段。下载走同一套 SSRF 防护传输，并修掉了「DNS 先返回 IPv6、本机没有 IPv6 出口 → 每次白等 20 秒」的根因（改为 **IPv4 优先 + 逐地址故障切换**），动图表情不再时好时坏。单条消息上限默认 8MB / 64MP / 5 张（`socialV2.media`）
-  - **SVG 画图 / 做视频（服务器端）**：文本模型自己写 SVG，桥接用 `@resvg/resvg-js` 栅格化成 PNG、用 ffmpeg 编码成短视频，**整条链路都在桥接所在的服务器上**（操作者电脑关机也不影响）。触发词：说「画张图」/「用 SVG 画」走 `qq_svg`，说「做个视频」生成短视频（单张 SVG + 运镜，或多帧 SVG 逐帧动画）；普通的「画一张 / 来张图 / 生成图片」仍走 `qq_draw` 生图 API。开关 `socialV2.tools.sendSvg`（默认开），详见 [docs/guides/SVG_RENDER.md](docs/guides/SVG_RENDER.md)
   - MCP 发送工具支持可选 `replyToMessageId`，并新增专用 `qq_reply` 工具：AI 可以先用 `qq_get_group_history` 拿到真实消息 id，再引用/回复某条消息（是否允许 AI 主动使用由人格/策略决定；桥接会检测发送类工具调用并自动跳过该回合的重复自动转发）
   - 一代仿真模式（`reserved`）下，AI 可以只输出 `[SILENT]` 表示“潜水/不接话”，桥接会静默不发送
   - 一代仿真模式（`reserved`）按空格分句：AI 用空格表示拆成多条消息；中英文/数字之间的空格也会被当成分条信号，不想分条就不要加空格（`reserved2` 不适用，分条请用 `qq_send_message` 数组）
@@ -219,18 +225,6 @@ npm start          # 或双击 start.bat（守护模式：崩溃自动重启，�
 - **重启 DSH 通常不需要动桥接**：每 5 秒探活，DSH 不可用期间收到的 QQ 消息在桥接进程内排队（最多 50 条/会话，满后丢最旧项），恢复后尝试补投。桥接进程退出会丢失内存队列；断线期间已经结束的回复暂不保证补发。
 - 修改 `config.json` / `roles/` / `state/current-role.json` 后重启桥接生效；修改 `dsh/agent-presets/`（改完要跑 `node scripts/build-agent-preset-patches.mjs` 重新生成 bundle patch）或 MCP 配置后重启 DSH 生效
 
-### 服务器部署（Linux / systemd）
-
-本机 Windows 继续用 `start.bat`。要长期跑在 Linux 服务器上时：
-
-- 跟着 **[docs/guides/SERVER_DEPLOY.md](docs/guides/SERVER_DEPLOY.md)** 走：systemd 托管（崩溃自动拉起）、
-  配置与运行数据放到仓库外、上线前自检、升级与回滚、安全清单；
-- 配置层已抽到 [`src/bridge-config.js`](src/bridge-config.js)：不设任何环境变量时行为与本机版完全一致；
-  设 `QQ_BRIDGE_CONFIG` / `QQ_BRIDGE_STATE_DIR` 即可把 `config.json` 与 `state/` 指到仓库外；
-- 上线前在服务器上跑 `node scripts/preflight-server.mjs`（只读、不打印令牌）；
-- ⚠️ SnowLuma 是 Windows 原生程序，桥接只连它、不部署它。Linux 服务器 + 远端 SnowLuma 的
-  token 前提见部署文档 §5；旧 Windows 线上目录的 watchdog 不适用于服务器版。
-
 日志示例：
 
 ```
@@ -271,33 +265,28 @@ npm run self-test
 
 ```
 qq-bridge/
-  README.md / README.en.md / RULES.md / AGENTS.md / LICENSE   # 入口文档、agent 规则与许可证
   config.example.json   # 配置模板（脱敏占位符；真实 config.json 不入库）
-  fast-persona.md       # 快速通道人设，由 roles/羽毛笔.md 生成（node scripts/build-fast-persona.mjs）
-  node.cmd / start.bat / restart.bat   # Windows 启动器（start.bat 通过 node.cmd 调 node）
-  deploy/               # 服务器部署：systemd 单元 + 环境变量模板（说明见 docs/guides/SERVER_DEPLOY.md）
+  README.md / README.en.md / RULES.md   # 根目录只留这三个文档，其余全在 docs/
   docs/
-    README.md           # 文档索引（每篇一句话 + 是否仍然有效 + 是否公开）
-    FOLDER_MAP.md       # 目录地图与 scripts/ 命名约定
-    guides/             # 公开文档：DSH 安装 / 0.2.0、0.2.1 适配 / 控制台 / 安全基线 / SVG / 隐私
-    reference/          # 参考数据：SnowLuma API 工具清单快照（维护 qq_* 工具时对照）
-    design/ research/ audits/ legacy/   # 仅本机（.gitignore 排除，GitHub 上不可见）
-  dsh/agent-presets/    # qq-chat / qq-chat-v2 preset 的权威源（patch 由 scripts/build-agent-preset-patches.mjs 生成）
-  plugins/
-    qq-mode-console/    # DSH 插件：注册 qq-mode 设置命名空间（仅 host 半，UI 卡片未实现）
-    qq-agent-presets/   # 生成的 preset patch + qq-tool-restrict 的唯一权威实现
-  src/                  # 桥接内核：bridge.js 主程序、bridge-config.js 配置层、DSH 客户端、3 个 MCP server、共享库（core/ 另有可单测模块）
-  public/console.html   # 本地控制台前端（127.0.0.1:3100）
-  roles/                # 人格卡（羽毛笔 / 大肥鱼 / 傲娇助手）+ refs/ 参考图
-  exports/              # scripts/export-role-card-txt.mjs 生成的人格卡纯文本
-  assets/               # 图片等静态资源
-  scripts/              # 测试 / 探针 / 运维脚本（命名约定见 FOLDER_MAP）
-  state/  audio/  config.json   # 运行时数据、语音库、真实配置（.gitignore，不入库）
+    README.md           # 文档索引（每篇一句话 + 是否仍然有效）
+    FOLDER_MAP.md       # 目录结构与 scripts/ 命名约定
+    guides/             # 面向使用者/运维：PROJECT_GUIDE / DSH_SETUP / VOICE / TOKEN_USAGE_CONSOLE / CONSOLE-UI-TESTING
+    design/             # 设计与规划：GEN2_SIMULATION_PLAN / SOCIAL_MODE_PLAN / DSH_QQ_TOOLS_PLAN / 真人语感策略
+    research/           # 调研：SnowLuma功能调研 / QQ消息免打扰 / 表情包能力 / 本地模型选型
+    audits/             # 审查与优化报告（体检、控制台、token）
+    legacy/             # 历史归档（已被取代或问题已全部修复的旧报告）
+  audio/                # 语音库：把准备好的音频放这里，可作 QQ 语音发出（用法见 docs/README.md 文档索引）
+  dsh/agent-presets/    # qq-chat / qq-chat-v2 的 DSH agent preset 模板
+  plugins/qq-mode-console  # DSH 插件：注册 qq-mode 设置命名空间（仅 host 半，UI 卡片未实现）
+  src/
+    bridge.js           # 主程序
+    dsh-client.js       # Node 版 DSH API 客户端（WS 下行）
+    md-to-plain.js      # Markdown → QQ 纯文本
+    self-test.js        # DSH 侧自测
+  scripts/              # 测试/运维脚本（含 postinstall 的 patch-snowluma-sdk.mjs）
+    patch-snowluma-sdk.mjs  # 修补 SDK 的 ESM 打包 bug（postinstall 自动执行）
+  state/                # 运行时数据（不入库）
 ```
-
-> 文档可见性：GitHub 上只有 `docs/README.md`、`docs/FOLDER_MAP.md`、`docs/guides/` 中的公开几篇
-> 与 `docs/reference/`；`design/`、`research/`、`audits/`、`legacy/`、`guides/PROJECT_GUIDE.md`、
-> `guides/VOICE.md` 被 `.gitignore` 排除，只在本机可见（原因见 [docs/README.md](docs/README.md)）。
 
 > 🎤 **独立的「发语音」工具不在这里**：它是仓库上一级的 [`../voice-tool/`](../voice-tool/)（`voice-cli.mjs` /
 > `voice-gui.mjs` / `public/voice.html` / `发语音.cmd`）。图形界面双击上一级的「发语音-图形界面.cmd」。
@@ -310,42 +299,6 @@ qq-bridge/
 > node voice-cli.mjs            # 交互菜单
 > node voice-gui.mjs            # 图形界面（本地小服务 + 浏览器 UI）
 > ```
->
-> 🎵 **训练出来的翻唱怎么进语音库 / 歌单**：成品按分类放进语音库目录
-> （`audio/`，或配置项 `socialV2.voice.dir` 指向的目录）——翻唱用
-> `羽毛笔-翻唱-<歌名>.mp3`，纯音乐用 `纯音乐-<歌名>.mp3`（压缩包风格的
-> `<歌名>(纯音乐).mp3` 也认）；提示词里的【能唱的歌】由桥接**每次扫描语音库自动生成**，
-> 按「翻唱 / 纯音乐」分组，新歌不需要改人格卡或提示词。歌手可选，写进语音库的
-> `歌曲信息.json` 后就能按歌手点歌。训练脚本收尾时用一条命令完成
-> 规范命名、分类、入库和（可选）同步线上：
->
-> ```bash
-> node scripts/publish-song.mjs out/羽毛笔-翻唱-群青.mp3
-> node scripts/publish-song.mjs out/纯音乐-光州小曲.mp3 --category 纯音乐
-> node scripts/publish-song.mjs out/羽毛笔-翻唱-晴天.mp3 --singer 周杰伦
-> node scripts/publish-song.mjs out/羽毛笔-翻唱-群青.mp3 \
->   --remote user@host:/远端/语音库/audio --ssh-key ~/.ssh/key
-> ```
->
-> 旧歌想补歌手，直接编辑语音库里的 `歌曲信息.json`（键是歌名）：
-> `{"version":1,"songs":{"晴天":{"singer":"周杰伦"}}}`；没有记录的歌手不影响点歌，
-> 模型会按自己的常识先从名单里挑歌名。
->
-> 🕒 **想让它实时同步、不用每次记着敲命令**：跑曲库同步守护，新成曲一出现就入库并 scp 到线上
-> （默认每 2 秒扫一次；`--watch` 可重复，直接指向训练成品目录，成品会先按规范名入库）：
->
-> ```bash
-> node scripts/sync-song-library.mjs --watch out/ \
->   --remote user@host:/远端/语音库/audio --ssh-key ~/.ssh/key
-> node scripts/sync-song-library.mjs --once    # 只补一遍就退出
-> node scripts/sync-song-library.mjs --dry-run # 只打印会做什么，不写库/不上传
-> ```
->
-> Windows 可双击 `sync-songs.cmd`（参数照传），想开机自启就把它加进「任务计划程序」的登录任务。
-> 把 `socialV2.voice.sync` 写进 `config.json`（`watchDirs` / `remote` / `sshKey` / `pollMs` /
-> `settleMs`）后，连参数都不用带；处理记录在 `state/song-sync.json`，重启不会重复上传。
-> `--watch` 目录按「待入库成品」使用：第一次启动会把目录里已有的音频也入库，源文件不会被删除；
-> 守护只覆盖同名远端文件，**不会删除**线上已有的歌。
 
 ## SnowLuma 版本与上游健康（「连上了但收不到消息」）
 

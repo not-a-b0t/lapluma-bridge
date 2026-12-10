@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** 离线控制台预览。不加载任何生产模块、凭据、状态或网络客户端。 */
+/** Offline console preview. No production modules, credentials, state, or network clients are loaded. */
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
@@ -339,7 +339,7 @@ export function makeFixtureState() {
   };
 }
 
-/** 只绑定回环地址。改动只影响本服务器可丢弃的内存状态。 */
+/** Bind only to loopback. Mutations affect this server's disposable in-memory state. */
 export async function startConsoleFixture({ port = 0, original = false, htmlPath, logWrites = false } = {}) {
   const file = htmlPath || resolve(projectRoot, original ? 'scripts/fixtures/console.before.html' : 'public/console.html');
   await readFile(file); // Fail early rather than displaying a broken preview.

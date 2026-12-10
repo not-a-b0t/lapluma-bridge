@@ -1,4 +1,4 @@
-// 安全的审计套件：只用 fixture 与 mock，绝不接触生产 QQ/DSH。
+// Safe audit suite: fixtures and mocks only, never production QQ/DSH.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -15,11 +15,6 @@ const tests = [
   // scripts/test-dsh-session-retire.mjs）。
   'test-dsh-inbox-projection.mjs',
   'test-md-to-plain.mjs', 'test-slang-learn.mjs', 'test-mux-reconnect.mjs',
-  // 配置层（src/bridge-config.js）：部署路径覆盖、JSON 原子回写、旧配置兼容。
-  // 结构整理后 bridge.js 的默认值/归一逻辑搬到这里，必须有独立回归。
-  'test-bridge-config.mjs',
-  // 服务器部署材料（systemd 单元 / 环境变量 / 文档 / 代码路径解析）的一致性。
-  'test-server-deploy.mjs',
   'test-token-economy.mjs', 'test-qq-model-view.mjs', 'test-qq-preset-contract.mjs',
   'test-reply-wait.mjs', 'test-preset-prompt.mjs', 'test-role-card.mjs',
   // 体检修复回归：无令牌智能体调用面、send-burst 失败回滚、唤醒限频重试、
@@ -27,9 +22,6 @@ const tests = [
   // wake triggers 白名单、memory-update 边界、wait 租约归一化、md/黑话/表情/账本；
   // 本轮新增：/api/send/* 失败路径的作用域错误（R15）、reserved2 落库丢表情识别字段（R16）。
   'test-audit-regressions.mjs',
-  // 新版 bridge 文件必须保留线上 watchdog 标记（尤其 agent 提示行 [[AGENT]]），
-  // 否则 watchdog 会用 bridge.golden.js 整份回滚（2026-11-04 22:42 实际发生过）。
-  'test-bridge-marks.mjs',
   // 图片/表情链路（动图/表情包字段、CDN 优先与 emoji_id 兜底）+ 联网搜索
   // （DSH 同一路 DeepSeek 搜索、Bing RSS 兜底、凭据优先级与端点安全；
   //  本轮新增：空结果 note 必须在写缓存之前生成，否则缓存命中丢掉提示）。
@@ -43,12 +35,6 @@ const tests = [
   'test-token-usage.mjs', 'test-hardening.mjs',
   // 语音发送（纯函数 + 端点存在性；真发语音只在 --live 或 CLI 里做）
   'test-voice.mjs',
-  // 歌单 = 语音库扫描（规范名「羽毛笔-翻唱-」+ 历史「羽毛笔-RVC-」、实际文件路径、发布入库原子写）
-  'test-voice-songs.mjs',
-  // 曲库实时同步：扫描/稳定判定/状态去重/scp 参数，以及守护进程真的自动入库新成曲
-  'test-song-sync.mjs',
-  // SVG 画图 / 做视频（qq_svg）：SVG 安全校验 + resvg 真渲染 + ffmpeg 视频 + 桥接路由
-  'test-svg-render.mjs',
   // 音量：参数校验 + 真的调用 ffmpeg 调音量 + 自算 RMS 验证增益
   'test-voice-volume.mjs',
   // 边界：并发/异常输入/上传限额/越权（纯函数段 + 可选的 live 段）

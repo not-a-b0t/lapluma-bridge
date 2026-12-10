@@ -384,7 +384,7 @@ export function groupLibraryByStyle(songs, order = []) {
   return keys.map((style) => ({ style, songs: map.get(style) }));
 }
 
-function looseText(value) {
+export function looseText(value) {
   return String(value ?? '')
     .toLowerCase()
     .replace(/[\s\u3000\-_·'"“”‘’()（）[\]【】,，.。/\\]+/g, '');
@@ -394,7 +394,13 @@ function isRandomQuery(text) {
   const want = String(text ?? '').trim();
   if (!want) return false;
   // 「你最拿手的」「随便来一首」「来首你喜欢的」都算随机点歌，不要回固定提示。
-  if (/最拿手|拿手|随便|随意|随你|你喜欢|你会唱|想唱什么|来一?段/u.test(want)) return true;
+  // 「你喜欢」原本单列在这里，导致「@羽毛笔 你喜欢我吗」也被当成随机点歌。
+  // 现在只认「来/点/放/唱 + 你喜欢的/你爱听的」这种明确点歌句式。
+  // 收紧：裸「随便」「随你」「拿手」以前单独出现就随机放歌——
+  // 「随便聊聊」「听你的」这类日常交流全被误判。现在要求同时有「歌/曲/唱/首」。
+  const hasSongWord = /歌|曲|首|唱|哼|旋律|伴奏|翻唱/.test(want);
+  if (hasSongWord && /最拿手|拿手|随便|随意|随你|你会唱|想唱什么|来一段/u.test(want)) return true;
+  if (/(来|点|放|唱).{0,4}(你喜欢的|你爱听的)/u.test(want)) return true;
   return /^(?:随机|随便|随意|全随机|随你|任意)(?:播放|播放一首|点|来|放|唱)?(?:一)?(?:首|个|首吧)?$/u.test(want)
     || /^(?:来|点|放|唱)(?:一)?首(?:歌|吧)?$/u.test(want);
 }
@@ -574,4 +580,23 @@ export function installLibrarySong(src, { dir, title = null, category = null, si
     replaced: existed && dest === target,
     unchanged: false
   };
+}
+
+/**
+ * 格式化歌单（bridge 的 qq_get_song_menu / 控制台歌单页用）。
+ * 按风格分组，每组列出若干曲目；纯音乐单独一档。
+ */
+export function formatSongMenu(songs, { examples = 10 } = {}) {
+  const list = Array.isArray(songs) ? songs : [];
+  const groups = groupLibraryByStyle(list);
+  const lines = [];
+  for (const g of groups) {
+    lines.push('【' + g.style + '】' + g.songs.length + ' 首');
+    for (const s of g.songs.slice(0, examples)) {
+      const who = s.singer ? s.singer + ' - ' : '';
+      lines.push('· ' + who + s.title);
+    }
+    if (g.songs.length > examples) lines.push('· ……还有 ' + (g.songs.length - examples) + ' 首');
+  }
+  return lines.join('\n');
 }

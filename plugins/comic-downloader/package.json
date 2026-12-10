@@ -1,0 +1,25 @@
+{
+  "name": "comic-downloader",
+  "version": "1.0.0",
+  "description": "按本子号下载漫画并拼成 PDF；可命令行用，也可接进 OneBot 机器人当 /jm 指令",
+  "type": "module",
+  "bin": {
+    "comic-downloader": "bin/jm.mjs"
+  },
+  "main": "src/jmcomic.js",
+  "exports": {
+    ".": "./src/jmcomic.js",
+    "./pdf": "./src/comic-pdf.js",
+    "./onebot": "./adapters/onebot.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "check": "node bin/jm.mjs --check",
+    "pdf": "node bin/jm.mjs --pdf-from"
+  },
+  "keywords": ["jmcomic", "comic", "pdf", "onebot", "qq"],
+  "license": "MIT",
+  "dependencies": {}
+}

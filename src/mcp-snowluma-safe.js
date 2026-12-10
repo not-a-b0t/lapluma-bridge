@@ -84,6 +84,31 @@ function unquoteJsonString(value) {
 // CQ 转义，见 bridge.js 的 onebotSend），属于"看起来在防护、实际是死代码"的假安全。
 // 这里直接删除，避免以后有人以为 MCP 侧还有一道 CQ 转义而放松桥接那一层。
 
+/** 去掉句末的句号——QQ 上没人这么说话。疑问语气收句号的改成问号，别删成陈述。 */
+function stripTailPeriod(text) {
+  return String(text ?? '').split('\n').map((line) => {
+    const t = line.replace(/\s+$/, '');
+    if (/[吗呢没嘛][。.]$/.test(t)) return t.replace(/[。.]$/, '？');
+    return t.replace(/([^\s])\u3002\s*$/, '$1');
+  }).join('\n');
+}
+
+/** 括号里写动作、神态、心理是 RP 写法，聊天里不这么说话。和 bridge.js 的 stripParensV2 保持一致。 */
+function stripParens(text) {
+  return String(text ?? '')
+    .replace(/（[^（）]{0,60}）/g, '')
+    .replace(/\([^()]{0,60}\)/g, '')
+    .split('\n')
+    .map((x) => x.replace(/[ \t]{2,}/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** 出站统一清洗：先剥括号动作，再去句末句号。满血通道原来只做了后者。（2026-11-18） */
+function cleanOutbound(text) {
+  return stripTailPeriod(stripParens(unquoteJsonString(text)));
+}
+
 async function onebot(action, params = {}) {
   const { httpUrl, token } = getOneBotConfig();
   const res = await fetch(`${httpUrl}/${action}`, {
@@ -504,7 +529,7 @@ server.tool(
   },
   async ({ groupId, message, replyToMessageId, token }) => {
     try {
-      const cleanMessage = unquoteJsonString(message);
+      const cleanMessage = cleanOutbound(message);
       const data = await agentApi('/api/send/group', {
         method: 'POST',
         // token 既放 body（兼容旧调用）又放 header：桥接的「agent 流量」判定基于 header，
@@ -530,7 +555,7 @@ server.tool(
   },
   async ({ groupId, replyToMessageId, message, token }) => {
     try {
-      const cleanMessage = unquoteJsonString(message);
+      const cleanMessage = cleanOutbound(message);
       const data = await agentApi('/api/send/reply', {
         method: 'POST',
         ...(token ? { headers: { 'x-agent-token': token } } : {}),
@@ -554,7 +579,7 @@ server.tool(
   },
   async ({ userId, message, replyToMessageId, token }) => {
     try {
-      const cleanMessage = unquoteJsonString(message);
+      const cleanMessage = cleanOutbound(message);
       const data = await agentApi('/api/send/private', {
         method: 'POST',
         ...(token ? { headers: { 'x-agent-token': token } } : {}),
@@ -636,7 +661,7 @@ server.tool(
 
 server.tool(
   'qq_mark_read',
-  '将指定会话已查看的未读消息标记为已读。throughSeq 使用最近读取结果的 readThroughSeq，避免清除读取后才到达的新消息；省略 throughSeq 会按旧行为清空当前全部未读，因此推荐始终带上水位。注意：每次设置潜水/下一次唤醒前，桥接要求先用 qq_wait_for_messages(timeoutMs=300000) 完成一次沉睡前观察：5 分钟内没人说话可 mark_read 收尾沉睡；期间有人发新消息则先查看 newMessages，判断不需要你参与也可直接 mark_read 收尾；若你参与了回复，则下次想睡需重新等待观察窗口。',
+  '将指定会话已查看的未读消息标记为已读。throughSeq 使用最近读取结果的 readThroughSeq，避免清除读取后才到达的新消息；省略 throughSeq 会按旧行为清空当前全部未读，因此推荐始终带上水位。注意：每次设置潜水/下一次唤醒前，桥接要求先用 qq_wait_for_messages(timeoutMs=唤醒提示里给的秒数) 完成一次沉睡前观察：这段时间没人说话可 mark_read 收尾沉睡；期间有人发新消息则先查看 newMessages，判断不需要你参与也可直接 mark_read 收尾；若你参与了回复，则下次想睡需重新等待观察窗口。观察窗口长度以后台配置为准，以唤醒提示里的秒数为准。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
@@ -654,7 +679,7 @@ server.tool(
 
 server.tool(
   'qq_set_wake_config',
-  '设置指定会话的二代唤醒配置：mode/无限期或有限时间/提前唤醒条件（@、名字、关键词、提问、拍一拍、概率、anyMessage、指定成员）。triggers.speakerIds 是可选的“指定群友发言唤醒”：填一个或多个群友 QQ 号后，只要其中任意一位在群里发言就会唤醒你；不设置则不启用。适合在等某个人回复、或某人反应慢怕错过时使用。triggers.poke 开启后，群里有人拍一拍（包括拍你或拍别人）会唤醒你。注意：每次设置潜水/下一次唤醒前需先用 qq_wait_for_messages(timeoutMs=300000) 完成一次沉睡前观察：5 分钟内没人说话可设置并沉睡；期间有人发新消息则先查看 newMessages，判断不需要你参与可直接设置并沉睡；若你参与了回复，则下次想睡需重新等待观察窗口。',
+  '设置指定会话的二代唤醒配置：mode/无限期或有限时间/提前唤醒条件（@、名字、关键词、提问、拍一拍、概率、anyMessage、指定成员）。triggers.speakerIds 是可选的“指定群友发言唤醒”：填一个或多个群友 QQ 号后，只要其中任意一位在群里发言就会唤醒你；不设置则不启用。适合在等某个人回复、或某人反应慢怕错过时使用。triggers.poke 开启后，群里有人拍一拍（包括拍你或拍别人）会唤醒你。注意：每次设置潜水/下一次唤醒前需先用 qq_wait_for_messages(timeoutMs=唤醒提示里给的秒数) 完成一次沉睡前观察：这段时间没人说话可设置并沉睡；期间有人发新消息则先查看 newMessages，判断不需要你参与可直接设置并沉睡；若你参与了回复，则下次想睡需重新等待观察窗口。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
@@ -683,6 +708,29 @@ server.tool(
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `设置唤醒配置失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_escalate_model',
+  '把下一个回合切到更强的模型（官方线路 + max 思考档）。什么时候用：你自己判断这道题在当前档位下答不完，或者需要更深的推理才答得像样（多步计算、比较很多条件、理清复杂关系），并且已经感觉到吃力——这时候调它，下一回合会用强模型重来一次。只生效一次，用完自动回到平时档位，不用记得关。普通闲聊、接梗、情绪回应、简单问答都不要调；能正常说出来的时候就别调。',
+  {
+    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    why: z.string().optional().describe('一句话说明为什么要升级（写进日志，方便事后看）')
+  },
+  async ({ key, token, why }) => {
+    try {
+      const data = await agentApi('/api/socialV2/escalate', {
+        method: 'POST',
+        body: JSON.stringify({ key, why: why ? String(why).slice(0, 60) : undefined }),
+        headers: { 'x-agent-token': token },
+        timeoutMs: 30000
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: '升级失败：' + (error?.message ?? error) }], isError: true };
     }
   }
 );
@@ -802,18 +850,21 @@ if (cfg.socialV2?.tools?.sendPoke !== false) {
 
 server.tool(
   'qq_wait_for_messages',
-  '等待分两种用途。首答前已读消息、只想确认有没有补充：用 purpose="reply"，按最后来信时间补足 quietMs 静默，已安静足够就立即返回；读取/思考时新到的消息也会返回，新消息重算静默。timeoutMs 是最长预算，不要求等满；预算到但 quiet=false 不代表对方已说完。此用途绝不代替沉睡前观察。等对方继续说、等回复或睡前观察：用默认 purpose="messages"；先等新消息，收到后才按 quietMs 等静默，没有新消息会等到 timeoutMs，单传 quietMs 不会缩短总等待。静默下限由后台配置，默认 10000ms。**返回里的 canSleepNow / countsAsObservation / hint 直接告诉你现在能不能收尾、该用多大的 timeoutMs——照它做，不要反复试**：canSleepNow=true 就可以直接 mark_read / set_wake_config；false 时按 hint 给的 timeoutMs 一次等满（更短的等待不算沉睡前观察，满足不了闸门）。直接看 newMessages、unreadCount 和 readThroughSeq，返回消息无需重复查询；仍有未展示未读才补读。决定潜水/收尾时才用默认用途加 timeoutMs=300000 完成沉睡前观察，不能把 5 分钟观察放在首答之前；短等待不能代替。全程无人说话返回 preSleepWaitSatisfied=true；观察期间来了新消息返回 preSleepWaitObserved=true，读后不需参与可收尾，参与回复则下次收尾重新观察。',
+  '等待分两种用途。首答前已读消息、只想确认有没有补充：用 purpose="reply"，按最后来信时间补足 quietMs 静默，已安静足够就立即返回；读取/思考时新到的消息也会返回，新消息重算静默。timeoutMs 是最长预算，不要求等满；预算到但 quiet=false 不代表对方已说完。此用途绝不代替沉睡前观察。等对方继续说、等回复或睡前观察：用默认 purpose="messages"；先等新消息，收到后才按 quietMs 等静默，没有新消息会等到 timeoutMs，单传 quietMs 不会缩短总等待。静默下限由后台配置，默认 10000ms。**返回里的 canSleepNow / countsAsObservation / hint 直接告诉你现在能不能收尾、该用多大的 timeoutMs——照它做，不要反复试**：canSleepNow=true 就可以直接 mark_read / set_wake_config；false 时按 hint 给的 timeoutMs 一次等满（更短的等待不算沉睡前观察，满足不了闸门）。直接看 newMessages、unreadCount 和 readThroughSeq，返回消息无需重复查询；仍有未展示未读才补读。决定潜水/收尾时才用默认用途、按唤醒提示里给的秒数完成沉睡前观察，不能把观察放在首答之前；短等待不能代替。全程无人说话返回 preSleepWaitSatisfied=true；观察期间来了新消息返回 preSleepWaitObserved=true，读后不需参与可收尾，参与回复则下次收尾重新观察。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     purpose: z.enum(['messages', 'reply']).optional().describe('默认 messages：等新消息/回复/睡前观察；reply：回复前短静默，计入最后来信后已过去的时间，绝不授予睡前观察资格'),
-    timeoutMs: z.number().optional().describe('等待预算毫秒数，默认 15000、最大 60000（桥接会强制截断）；reply 达到静默即返回，不必等满；沉睡前观察用 messages，单次最多 60 秒，需要更久就多调几次，不要在一个回合里死等'),
+    timeoutMs: z.number().optional().describe('等待预算毫秒数，默认 15000；reply 最多 60000，messages 最多 300000。reply 达到静默即返回，不必等满。沉睡前观察用 messages，按唤醒提示里给的秒数一次等满（桥接要求单次等满 preSleepWaitMs 才算完成观察，调短了不算）'),
     minNewMessages: z.number().optional().describe('仅 messages 用途：至少等到多少条新消息才进入静默窗口，默认 1；reply 用途会忽略它'),
     quietMs: z.number().optional().describe('静默窗口毫秒数，建议 10000~12000；reply 从最后来信开始计时，messages 只在等到新消息后计时；后台默认至少 10000')
   },
   async ({ key, token, purpose, timeoutMs, minNewMessages, quietMs }) => {
-    // 回合内等待上限 60 秒：避免一个回合被 qq_wait_for_messages 拖成几十分钟
-    const __waitClamped = Math.min(60000, Math.max(1000, Number(timeoutMs) || 15000));
+    // 等待上限分两档：reply 只补静默，60 秒够；messages 要做沉睡前观察，
+    // 原来一律压到 60 秒，而桥接闸门要求单次等满 preSleepWaitMs（配置 120 秒），
+    // 结果模型按提示调 wait(120000) 被截成 60 秒，那一轮永远不算观察。
+    const __waitCap = purpose === 'reply' ? 60000 : 300000;
+    const __waitClamped = Math.min(__waitCap, Math.max(1000, Number(timeoutMs) || 15000));
     timeoutMs = __waitClamped;
     try {
       // 必须走长轮询通道：全局 fetch（undici）有 300s headersTimeout，
@@ -1326,7 +1377,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.collectStic
 if (cfg.socialV2?.tools?.sendImage !== false) {
   server.tool(
     'qq_draw',
-    '【桥接能力，不是本地工具，可以用】按提示词画一张图，直接发到当前会话。选对模式：mode=default 日常生图（grok，20~40 秒）；mode=self 画你自己（gemini + 立绘参考图，更像你，慢一些）；mode=text 需要图里带文字/海报/排版（gpt-image-2）。prompt 用英文 danbooru 标签；caption 是可选中中文说明（≤200 字）。调用后先发一句「在画了」安抚，不要重复调用。',
+    '【桥接能力，不是本地工具，可以用】按提示词画一张图，直接发到当前会话。选对模式：mode=default 日常生图（gpt-image-2.6，20~50 秒）；mode=self 画你自己（同一模型 + 立绘参考图，更像你，慢一些）；mode=text 需要图里带文字/海报/排版。prompt 用英文 danbooru 标签；caption 是可选中中文说明（≤200 字）。调用后先发一句「在画了」安抚，不要重复调用。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号（发回这个会话）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
@@ -1338,6 +1389,8 @@ if (cfg.socialV2?.tools?.sendImage !== false) {
       mode: z.enum(['default', 'self', 'text']).optional().describe('default 日常生图；self 画自己（用立绘参考）；text 需要文字/海报')
     },
     async ({ key, token, prompt, caption, width, height, seed, mode }) => {
+      let stage = 'input';
+      let sendRejected = false;
       try {
         const m = /^(private|group):(\d+)$/.exec(String(key || '').trim());
         if (!m) throw new Error('key 格式应为 group:群号 或 private:QQ号');
@@ -1349,6 +1402,9 @@ if (cfg.socialV2?.tools?.sendImage !== false) {
         const ownerQQ = Number(c.ownerQQ);
         const allowed = kind === 'private' ? (id === ownerQQ || allowPrivate.includes(id)) : allowGroups.includes(id);
         if (!allowed) throw new Error('目标不在 config.json 的 allow 白名单内');
+        stage = 'policy';
+        await agentApi('/api/socialV2/quota-claim', { method: 'POST', body: JSON.stringify({ key, tool: 'draw' }), headers: { 'x-agent-token': token }, timeoutMs: 5000 });
+        stage = 'generation';
         const res = await fetch('http://127.0.0.1:8899/generate', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -1357,12 +1413,28 @@ if (cfg.socialV2?.tools?.sendImage !== false) {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok || !data.base64) throw new Error(data.error || ('HTTP ' + res.status));
+        stage = 'frequency';
+        // 生图频率闸门（2026-11-13 用户要求「回图片频率也低一点」）：
+        // 这条路径直接调 SnowLuma，绕过了桥接的 sendLocalMediaV2，所以在 MCP 侧单独限。
+        {
+          const gateKey = String(key || '');
+          const now = Date.now();
+          if (!globalThis.__qqDrawLog) globalThis.__qqDrawLog = new Map();
+          const hist = (globalThis.__qqDrawLog.get(gateKey) || []).filter((t) => now - t < 3600_000);
+          const gap = 10 * 60_000;
+          if ((hist.length && now - hist[hist.length - 1] < gap) || hist.length >= 3) {
+            throw new Error('这次不发图了，用文字回（画好的图先留着）');
+          }
+          hist.push(now);
+          globalThis.__qqDrawLog.set(gateKey, hist);
+        }
         const httpUrl = String(c.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/$/, '');
         const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
         const message = [{ type: 'image', data: { file: 'base64://' + data.base64 } }];
         const text = String(caption || '').trim().slice(0, 200);
         if (text) message.push({ type: 'text', data: { text } });
         const params = kind === 'private' ? { user_id: id, message } : { group_id: id, message };
+        stage = 'send';
         const sent = await fetch(`${httpUrl}/${action}`, {
           method: 'POST',
           headers: {
@@ -1373,10 +1445,18 @@ if (cfg.socialV2?.tools?.sendImage !== false) {
           signal: AbortSignal.timeout(60000)
         });
         const sb = await sent.json().catch(() => ({}));
-        if (!sent.ok || sb.status !== 'ok' || sb.retcode !== 0) throw new Error('OneBot 发送失败：' + (sb.wording || sb.retcode || sent.status));
+        if (!sent.ok || sb.status !== 'ok' || sb.retcode !== 0) {
+          sendRejected = sent.ok && Number.isFinite(sb.retcode) && sb.retcode !== 0;
+          throw new Error('OneBot 发送未确认');
+        }
         return { content: [{ type: 'text', text: `画好并发到 ${key} 了。${data.width}x${data.height} · seed ${data.seed} · ${data.seconds}s` }] };
       } catch (e) {
-        return { content: [{ type: 'text', text: `画图失败：${e?.message ?? e}` }], isError: true };
+        const failure = stage === 'send'
+          ? sendRejected ? '图片已生成，但 QQ 网关明确拒绝发送。' : '图片已生成，但 QQ 发送结果未知；请勿自动重发或重新生成。'
+          : stage === 'frequency' ? '图片已生成，这次发送受频率限制。'
+          : stage === 'generation' ? '生图服务未返回可发送的图片。'
+          : stage === 'policy' ? '生图权限或配额校验未通过。' : '生图输入或会话校验未通过。';
+        return { content: [{ type: 'text', text: failure }], isError: true };
       }
     }
   );

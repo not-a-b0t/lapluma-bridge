@@ -62,27 +62,71 @@ function splitFrame(stdout) {
   return { text: stdout.replace(m[0], '').trim(), image }
 }
 
+// 每轮注入过的会话，避免"回看最近消息"这条兜底在 10 分钟里反复刷同一份素材
+const LAST_FALLBACK = new WeakMap()
+const FALLBACK_WINDOW_MS = 10 * 60 * 1000   // 回看窗口
+const FALLBACK_COOLDOWN_MS = 3 * 60 * 1000  // 同一会话的最短重发间隔
+
 function collectTexts(state) {
   const out = []
-  if (!Array.isArray(state?.unread)) return out
-  // 只看未读：避免同一条视频在随后几轮唤醒里被反复注入
-  for (const m of state.unread) {
-    if (!m || m.isSelf) continue
-    if (typeof m.text === 'string' && m.text) out.push(m.text)
+  const push = (m) => {
+    if (!m || m.isSelf || m.biliBrief) return
+    const t = typeof m.text === 'string' && m.text ? m.text : (typeof m.plain === 'string' ? m.plain : '')
+    if (t) out.push(t)
+  }
+  if (Array.isArray(state?.unread)) state.unread.forEach(push)
+  return out
+}
+
+/**
+ * 未读里找不到链接时的兜底：回看该会话最近 10 分钟的消息。
+ *
+ * 为什么需要：卡片/链接经常在上一轮就被标成已读（比如那一轮她因为静默没开口），
+ * 等对方再 @ 一句「这个是什么」时，未读里只剩那句 @，素材已经不在上下文里，
+ * 她只能回「链接打不开」。实测 2026-11-13 09:31 的卡片就是这么丢的。
+ */
+function collectRecentTexts(state) {
+  const out = []
+  if (!Array.isArray(state?.recentMessages)) return out
+  const now = Date.now()
+  for (const m of state.recentMessages.slice(-20)) {
+    if (!m || m.isSelf || m.biliBrief) continue
+    if (now - Number(m.time || 0) > FALLBACK_WINDOW_MS) continue
+    const t = typeof m.text === 'string' && m.text ? m.text : (typeof m.plain === 'string' ? m.plain : '')
+    if (t) out.push(t)
   }
   return out
 }
 
 export async function buildBiliBriefBlock(state) {
-  const texts = collectTexts(state)
-  if (!texts.length) return null
+  let texts = collectTexts(state)
+  let usedFallback = false
   let found = null
   let titleHint = ''
-  for (const t of texts) {
-    found = findVideo(t)
-    if (found) { titleHint = shareTitle(t); break }
+  const scan = (list) => {
+    for (const t of list) {
+      const f = findVideo(t)
+      if (f) { titleHint = shareTitle(t); return f }
+    }
+    return null
+  }
+  found = scan(texts)
+  if (!found) {
+    // 未读里没有 → 看最近 10 分钟。
+    // 冷却只挡「被动唤醒」：对方明确 @ / 点名问「这个是什么」时，必须再给一次素材，
+    // 否则就会出现「刚预取过 → 3 分钟内 @ 一次 → 拿不到 → 回『只看到一串字母』」。
+    const lastUnread = Array.isArray(state?.unread) ? state.unread.slice(-1)[0] : null
+    const lastText = String(lastUnread?.text || lastUnread?.plain || '')
+    const direct = /@|羽毛笔|羽毛筆/.test(lastText)
+    const last = LAST_FALLBACK.get(state) || 0
+    if (!direct && Date.now() - last < FALLBACK_COOLDOWN_MS) return null
+    const recent = collectRecentTexts(state)
+    if (!recent.length) return null
+    found = scan(recent)
+    if (found) usedFallback = true
   }
   if (!found) return null
+  if (usedFallback) LAST_FALLBACK.set(state, Date.now())
   let bvid = found.bvid
   if (!bvid && found.short) bvid = await resolveShort(found.short)
 

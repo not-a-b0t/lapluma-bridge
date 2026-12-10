@@ -267,9 +267,11 @@ export function planAnimation(info, limits = {}) {
     ?? [Math.ceil(Math.sqrt(sample)), Math.ceil(sample / Math.ceil(Math.sqrt(sample)))];
   const [cols, rows] = layout;
   // fps 必须让 ffmpeg 恰好产出 sample 帧；时长未知时按每帧 100 ms 估（QQ 表情的常见默认）。
+  // 乘 1.02：fps 取整后常少产出 1 帧，拼图就会留白格（实测 1.0s/6 帧会只出 5 格）。
+  // tile 只输出第一张满格，多出来的帧会被丢掉，所以宁可略微多取。
   const durationMs = info?.durationMs > 0 ? info.durationMs : frames * 100;
   const seconds = Math.max(0.05, durationMs / 1000);
-  const fps = Math.min(30, Math.max(0.05, Number((sample / seconds).toFixed(4))));
+  const fps = Math.min(30, Math.max(0.05, Number(((sample / seconds) * 1.02).toFixed(4))));
   return { cols, rows, fps, sampleFrames: sample, totalFrames: frames, durationMs };
 }
 
@@ -334,6 +336,28 @@ function readIfExists(file) {
   } catch { return null; }
 }
 
+/**
+ * 找一款能给帧打序号的无衬线字体：返回 ffmpeg filter 里可用的路径（盘符冒号已转义）。
+ * 找不到就返回空串 —— 调用方退回「无帧号拼图」，绝不让标注失败拖垮整张图。
+ */
+function resolveLabelFont(explicit) {
+  const candidates = [
+    explicit,
+    process.env.QQB_MEDIA_FONT,
+    'C:/Windows/Fonts/arial.ttf',
+    'C:/Windows/Fonts/segoeui.ttf',
+    'C:/Windows/Fonts/msyh.ttc',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+    '/System/Library/Fonts/Supplemental/Arial.ttf'
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) return String(candidate).replace(/\\/g, '/').replace(':', '\\:');
+    } catch { /* 继续试下一个 */ }
+  }
+  return '';
+}
+
 // ── 主入口 ──────────────────────────────────────────────────────────────
 
 /**
@@ -374,14 +398,28 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
       const layout = planAnimation(info, opts);
       const tileWidth = clampInt(opts.gifTile, 64, 400, MEDIA_DEFAULTS.gifTile);
       const outFile = path.join(dir, 'strip.jpg');
-      const vf = `fps=${layout.fps},scale=${tileWidth}:-1:flags=lanczos,` +
-        `tile=${layout.cols}x${layout.rows}:padding=4:margin=4:color=white`;
-      const run = await runFfmpeg(ffmpeg, [
-        '-v', 'error', '-y', '-i', inFile,
-        '-filter_complex', `[0:v]${vf}[out]`, '-map', '[out]',
-        '-frames:v', '1', '-q:v', '4', outFile
-      ], { timeoutMs: opts.timeoutMs });
-      const out = run.ok ? readIfExists(outFile) : null;
+      const fontFile = resolveLabelFont(opts.fontFile);
+      const fontSize = Math.max(10, Math.round(tileWidth / 14));
+      const head = `fps=${layout.fps},scale=${tileWidth}:-1:flags=lanczos`;
+      // 每格左上角打帧号：模型看到 0/1/2… 才知道这是「同一段动图的连续瞬间」，
+      // 否则 6 格长得一样时它会说成「多张图片叠在一起」。
+      const stamp = fontFile
+        ? `,drawtext=text='%{n}':x=6:y=6:fontsize=${fontSize}:fontcolor=yellow:borderw=2:bordercolor=black:fontfile=${fontFile}`
+        : '';
+      const tail = `,tile=${layout.cols}x${layout.rows}:padding=4:margin=4:color=white`;
+      const attempt = async (vf) => {
+        const result = await runFfmpeg(ffmpeg, [
+          '-v', 'error', '-y', '-i', inFile,
+          '-filter_complex', `[0:v]${vf}[out]`, '-map', '[out]',
+          '-frames:v', '1', '-q:v', '4', outFile
+        ], { timeoutMs: opts.timeoutMs });
+        return { run: result, out: result.ok ? readIfExists(outFile) : null };
+      };
+      let { run, out } = await attempt(head + stamp + tail);
+      if (!run.ok && stamp) {
+        // 这台 ffmpeg 没 drawtext（或字体不可用）：退回无帧号版本，别为标注丢掉整张图。
+        ({ run, out } = await attempt(head + tail));
+      }
       if (out && out.length <= maxBytes) {
         const seconds = (layout.durationMs / 1000).toFixed(1);
         return {
@@ -389,7 +427,10 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
           buffer: out,
           mimeType: 'image/jpeg',
           // 这段文字会原样出现在工具结果里（外面还会再包一层括号），所以**不要用嵌套括号**。
-          note: `动图 ${layout.totalFrames} 帧/${seconds}s，已抽 ${layout.sampleFrames} 帧拼成 ${layout.cols}×${layout.rows} 网格，行优先 左上→右下；原图 ${(bytes / 1024 / 1024).toFixed(2)}MB`
+          note: `动图 ${layout.totalFrames} 帧/${seconds}s：同一段动图按时间抽出的 ${layout.sampleFrames} 个画面，` +
+            `拼成 ${layout.cols}×${layout.rows} 网格，行优先 左上→右下` +
+            (stamp ? '，每格左上角黄字是帧序号' : '') +
+            `；这是连续动作，不是多张图片叠加。原图 ${(bytes / 1024 / 1024).toFixed(2)}MB`
         };
       }
       // 拼图失败（没 ffmpeg / 超时 / 还是太大）：退化到「能看多少算多少」。

@@ -133,11 +133,10 @@ console.log('## 配置项（AI 发语音默认关闭，等语音库准备好再�
   const cfg = exCfg;
   const ex = exCfg;
   ok(ex.socialV2?.voice?.dir === 'audio', 'config.example.json 含 voice 段');
-  // 代码里的默认值也必须一致，否则删掉 config.json 里那两行就会变回"默认开"。
-  // 默认值已随配置层搬到 src/bridge-config.js（2026-11 结构整理）。
-  const configSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge-config.js'), 'utf8');
-  ok(/sendVoice: false,/.test(configSrc), 'bridge-config.js 里 tools 默认 sendVoice: false');
-  ok(/cfg\.socialV2\.voice = \{\s*\n\s*enabled: false,/.test(configSrc), 'bridge-config.js 里 voice 默认 enabled: false');
+  // 代码里的默认值也必须一致，否则删掉 config.json 里那两行就会变回"默认开"
+  const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge.js'), 'utf8');
+  ok(/sendVoice: false,/.test(bridgeSrc), 'bridge.js 里 tools 默认 sendVoice: false');
+  ok(/cfg\.socialV2\.voice = \{\s*\n\s*enabled: false,/.test(bridgeSrc), 'bridge.js 里 voice 默认 enabled: false');
 }
 
 console.log('## MCP 工具与 bridge 路由');
@@ -202,7 +201,9 @@ console.log('## preset 人设已描述语音能力（否则 AI 不知道自己�
   ok(preset.includes('qq_send_voice'), 'qq-chat-v2 人设提到 qq_send_voice');
   ok(preset.includes('qq_list_voices'), 'qq-chat-v2 人设提到 qq_list_voices');
   ok(preset.includes('verified=true'), '人设说明 verified=true 的语义');
-  ok(/不要假装发了语音/.test(preset), '人设禁止假装发语音');
+  // 2026-11-24：线上原文是「不要重试、不要问群友要音频、也不要假装发过」，
+  // 语义等价但没有「发了语音」四个字，旧断言按字面卡死。
+  ok(/不要假装发过|不要假装发了语音/.test(preset), '人设禁止假装发语音');
   // DSH 0.1.7 起守卫的权威实现只有一份，在 qq-agent-presets bundle 里
   // （dsh/agent-presets/<preset>/qq-tool-restrict.mjs 只是 re-export 壳）。
   const restrict = fs.readFileSync(path.join(ROOT, 'plugins', 'qq-agent-presets', 'qq-tool-restrict.mjs'), 'utf8');
@@ -214,7 +215,7 @@ console.log('## 控制台契约');
   const html = fs.readFileSync(path.join(ROOT, 'public', 'console.html'), 'utf8');
   const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge.js'), 'utf8');
   ok(html.includes('data-v2-tool="sendVoice"'), '控制台有 sendVoice 工具开关');
-  ok(bridgeSrc.includes("'sendVoice']"), 'config API 的 toolFlags 含 sendVoice');
+  ok(/\bconst toolFlags = \[[^\]]*'sendVoice'[^\]]*\]/.test(bridgeSrc), 'config API 的 toolFlags 含 sendVoice');
   const uniq = (a) => [...new Set(a)].sort();
   const views = uniq([...html.matchAll(/data-view="([a-z0-9-]+)"/g)].map((m) => m[1]));
   const pages = uniq([...html.matchAll(/data-page="([a-z0-9-]+)"/g)].map((m) => m[1]));

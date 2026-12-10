@@ -48,7 +48,14 @@ function segmentText(seg) {
     case 'file': return `[文件${d.name ?? ''}]`;
     case 'reply': return '[引用]';
     case 'forward': return '[转发]';
-    case 'json': return '[卡片消息]';
+    case 'json':
+    case 'xml': {
+      // 合并转发里的卡片同样会丢掉链接：把 qqdocurl / url 抠出来，别只剩一个占位符
+      const raw = String(d.data ?? d.content ?? '')
+      const m = /"qqdocurl"\s*:\s*"([^"]+)"/i.exec(raw) || /url\s*=\s*"(https?:[^"\\]+)"/i.exec(raw) || /(https?:\/\/[^\s"'<>\\]+)/.exec(raw)
+      const url = m ? m[1].replace(/\\\//g, '/') : ''
+      return url ? `[卡片消息 ${url}]` : '[卡片消息]';
+    }
     default: return `[${seg.type ?? '未知'}]`;
   }
 }

@@ -171,10 +171,19 @@ assert(near(c.cost, (1 + 4) * 2 + (1 + 4)), `峰谷分时计价：高峰轮 ¥10
 assert(near(c.byTier.peak, 10) && near(c.byTier.off, 5), '高峰期/空闲期花费分开统计');
 
 // ── 9. 半行容错 ─────────────────────────────────────────────────────────
+// ⚠️ 这个用例必须用「单次调用量级」的采样（< 200000 token/次）。
+// 之前它复用上一段 1e6 token 的峰谷样本，而 src/token-ledger.js:appendLine 有
+// 累计值保护：k='turn' 且 cacheHit/cacheMiss > 200000 时拒写日志（DSH 会把
+// 会话累计 usage 当单次推过来，写进去会把按天统计拉高几倍）。
+// 结果磁盘上只剩那个半行，断言 177 恒为 0 个会话 —— 测的不是半行容错。
+ledger = freshLedger({ resolveKey: () => 'group:100' });
+ledger.ingestEvent({ sessionId: 's1', event: evMsg(30, 1, 1, usage(1200, 300, 0)), at: mon('10:00') });
 fs.appendFileSync(ledgerFile, '{"k":"turn","sid":"s1","turn":9,"ste', 'utf8');
 ledger = createTokenLedger({ file: ledgerFile, priceTable: DEFAULT_PRICE_TABLE, resolveKey: () => 'group:100' });
-assert(ledger.stats().droppedLines === 1, '进程中断留下的半行被跳过而不是让账本读不出来');
-assert(ledger.summary().conversations.length === 1, '半行之后仍能读出既有数据');
+const halfLineStats = ledger.stats();
+assert(halfLineStats.droppedLines === 1, '进程中断留下的半行被跳过而不是让账本读不出来');
+const halfLineConvs = ledger.summary().conversations;
+assert(halfLineConvs.length === 1, `半行之后仍能读出既有数据（实得 ${halfLineConvs.length} 个会话 [${halfLineConvs.map((x) => `${x.key}:${(x.turns || []).length}轮`).join(',')}]；dropped=${halfLineStats.droppedLines} journal=${halfLineStats.journalLines}）`);
 
 // ── 10. 压缩与淘汰 ──────────────────────────────────────────────────────
 // 逐轮明细超过上限时必须真的淘汰（否则每次采样都会整文件重写），

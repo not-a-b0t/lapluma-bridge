@@ -38,9 +38,8 @@
 2. **QQ 动作安全子集**：只允许 `mcp__snowluma__*`、`mcp__snowluma-host__*`、`mcp__web-search-safe__*` 三个命名空间下的工具，以及 `ask_user_question` / `todo_write`；其他工具（含 `dev_*` 开发/管理工具）在执行期会被 `qq-tool-restrict.mjs` 拒绝。QQ 动作无禁言、踢人、文件上传下载等管理操作。
 3. **只读联网搜索**：`qq-chat` / `qq-chat-v2` 预设已关闭 DSH 内置 `tool-web` 的 `search` / `fetch`，联网统一走 `src/mcp-web-search-safe.js` 提供的 `mcp__web-search-safe__web_search/web_fetch`。不暴露本地文件、命令执行、写操作。
    - ✅ `mcp__web-search-safe__web_fetch` 已做 SSRF 加固：仅 http/https、禁止 localhost/私有 IP/链路本地/CGNAT/带凭据 URL、DNS 解析结果全量校验、每跳重定向重新校验、响应体限量读取。
-4. **发送强制白名单**：所有发送类工具（`qq_send_group_message` / `qq_send_private_message` / `qq_send_message` / `qq_send_burst` / `qq_reply` / `qq_send_poke` / `qq_send_sticker` / `qq_send_voice` / `qq_svg` 等）的目标必须命中 `config.json` 的 `allow.groups` / `allow.private`，否则拒绝执行。
-    - **SVG 绘制收紧**：`qq_svg` 只接受模型自己写的 SVG 源码，桥接在服务器上渲染成图片/视频再发；不接受本地文件路径、URL 或 base64，也不执行 SVG 里的脚本、不加载外部图片/字体（详见 [docs/guides/SVG_RENDER.md](docs/guides/SVG_RENDER.md)）。
-   - **语音额外收紧**：`qq_send_voice` 只能发**语音库**（`socialV2.voice.dir`，默认 `qq-bridge/audio/`）里的文件，不能发任意本地路径、URL 或 base64（防 prompt injection 拿本机文件当语音外发）；另有独立的时长/体积/频率上限（`socialV2.voice.*`），额度与文本发送分开计数。详见 `docs/guides/VOICE.md`（仅本地文档，不入库）。
+4. **发送强制白名单**：所有发送类工具（`qq_send_group_message` / `qq_send_private_message` / `qq_send_message` / `qq_send_burst` / `qq_reply` / `qq_send_poke` / `qq_send_sticker` / `qq_send_voice` 等）的目标必须命中 `config.json` 的 `allow.groups` / `allow.private`，否则拒绝执行。
+   - **语音额外收紧**：`qq_send_voice` 只能发**语音库**（`socialV2.voice.dir`，默认 `qq-bridge/audio/`）里的文件，不能发任意本地路径、URL 或 base64（防 prompt injection 拿本机文件当语音外发）；另有独立的时长/体积/频率上限（`socialV2.voice.*`），额度与文本发送分开计数。详见 [docs/guides/VOICE.md](docs/guides/VOICE.md)。
 5. **发送禁令（模型层）**：persona 明确规定只有「管理端明确指示」或「【管理员】标记的明确要求」才可使用发送工具；禁止写"我已回复/消息已发送（message_id）"类汇报。
 6. **回复审计（桥接层硬拦截）**：agent 回复文本若包含本机路径（`C:\`、`/home/` 等）或凭据特征（token/password/secret/api key 等）→ **整条拦截不发送**，并告知"被安全策略拦截"。
 7. **人格由桥接注入**：角色设定来自 `state/current-role.json` + `roles/<角色>.md`，桥接注入到消息；群友口头要求改角色无效（桥接直接拦截），agent 也无文件工具自行更改。
@@ -107,31 +106,6 @@
 ## 事故与兜底
 
 - 群友诱导 agent 时，preset 的工具限制和目标白名单是主要硬边界。发送工具仍可能造成白名单内的误发；敏感信息正则属于启发式审计，不能识别任意秘密或保证“最多只发一条”。账号和会话隔离仍需结合实际运行模式使用。
-- 想彻底关闭机器人：停止桥接进程（本机版 `start.bat` 窗口 Ctrl+C；服务器版 `sudo systemctl stop qq-bridge`）或 SnowLuma。服务器部署见 [docs/guides/SERVER_DEPLOY.md](docs/guides/SERVER_DEPLOY.md)。
+- 想彻底关闭机器人：停止桥接进程（start.bat 窗口 Ctrl+C）或 SnowLuma。
 - 修改白名单/角色/owner 后保存即热更新（控制台写入 config.json / state/*.json 后即时生效）；修改 preset（权威源在 `dsh/agent-presets/`，改完跑 `node scripts/build-agent-preset-patches.mjs` 重新生成 bundle patch）后重启 DSH 生效。
 - ⚠️ 桥接只能运行一个实例：消息异常时先检查任务管理器里是否有多余的 `node ...bridge.js`。
-
-### 替换线上 bridge.js（新版 bridge 文件）时保留 agent 提示行
-
-线上桥接的守护进程（`C:\qq-bridge\watchdog.mjs`）每 5 分钟检查一次 `C:\qq-bridge\src\bridge.js` 是否还带着这些补丁标记：
-
-`fastReplyV2`、`[[AGENT]]`、`切回快速通道待命`、`【回合纪律】`、`AFFECTION_STAGES`、`startContextSlimV2`、`你们最近聊到`
-
-只要少一个，它就直接用 `C:\qq-bridge\src\bridge.golden.js` 覆盖并重启桥接 —— **新版 bridge 文件会被整份回滚**（2026-11-04 22:42 就有一版因为少了 `[[AGENT]]` 被回滚）。
-
-- `[[AGENT]]` 是**快速通道的 agent 提示行**：`fastReplyV2()` 拼 `userPrompt` 时必须保留这一行（线上正本）：
-
-  ```js
-  '如果这个问题需要查资料、用工具或长期记忆（比如方舟/宝可梦/调酒配方/以前聊过的事），不要自己编，只输出 [[AGENT]]。记不清就记不清，不要假装查过资料。'
-  ```
-
-  只留下 `/\[\[AGENT\]\]/` 检测正则不算数——裸标记不在文件里，watchdog 同样判缺失并回滚；而且快速通道升级到 agent 的路径会变成永远不会触发。
-- 部署候选文件前先检查，全部命中才重启：
-
-  ```powershell
-  node scripts/check-bridge-marks.mjs <候选 bridge.js>
-  ```
-
-  命中会打印 OK、退出码 0；缺标记会逐个列出并以退出码 1 失败（缺 `[[AGENT]]` 时会额外点名「agent 提示行」）。
-- 更新 `C:\qq-bridge\src\bridge.golden.js`（回滚基线）前也对它跑一次同样的检查：golden 缺标记时 watchdog 每 5 分钟「回滚→重启」一次，永远恢复不到完好版本。
-- 通过后再覆盖 `C:\qq-bridge\src\bridge.js` 并按 `restart-bridge.ps1` 重启；否则下一次 5 分钟巡检就会回滚。

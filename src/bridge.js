@@ -5691,7 +5691,12 @@ try {
               alreadyDiverged: !shallowEqual(before, inMemory)
             };
           }
-          sendJson({ ok: problems.length === 0, problems, preview, patchPaths: Object.keys(flat) });
+          // 状态码与语义对齐（v24）。
+          // apply 在有问题时返回 400，test 原来无论结果都返回 200 —— 于是客户端写
+          // `if (res.ok) 认为补丁合法` 时，在 test 上会把「校验失败」读成「通过」。
+          // 现在两边一致：problems 非空就 400。信息不减少，problems/preview 照常完整返回。
+          const okTest = problems.length === 0;
+          sendJson({ ok: okTest, problems, preview, patchPaths: Object.keys(flat) }, okTest ? 200 : 400);
           return;
         }
 

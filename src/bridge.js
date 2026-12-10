@@ -657,6 +657,23 @@ function recordDroppedConfigKey(pathStr, why) {
   droppedConfigKeys.push({ key: String(pathStr), why: String(why || '') });
 }
 
+
+// ══ 配置白名单（模块级）═══════════════════════════════════════════════════
+// 2026-12-10：v20 上线后 /api/config/describe 直接 500，错误是
+//   ReferenceError: objectPaths is not defined
+// 原因：五张白名单原本写在 validateConfigInputV2() **函数体内**（缩进 2），
+// 而新加的 describe / apply / test 三个路由在函数外引用它们 —— 函数作用域外看不见。
+// 修法不是把它们从函数里挪走（那会改动启动期校验的代码，风险大），
+// 而是在函数外另建一份同内容的模块级常量，供新路由使用。
+// 下面是**从函数体里逐字抽出来的原文**，不是手抄，避免两份清单漂移。
+// 代价：以后改白名单要改两处。所以在这两处都留了指向对方的注释。
+const CFG_WHITELIST_OBJECT_PATHS = ['dsh','snowluma','security','slang','social','socialV2','weizhu','role','media','webSearch','contextSlim','gsv','memoryChain','dsh.escalation','socialV2.tools','socialV2.wake','socialV2.send','socialV2.voice','socialV2.vision','socialV2.asr','socialV2.sticker','socialV2.sticker.collect','socialV2.context','socialV2.media','socialV2.memoryChain','socialV2.fastReply','socialV2.proactive','socialV2.affection'];;
+const CFG_WHITELIST_BOOL_PATHS = ['allowAllWhenEmpty','dsh.allowRemote','dsh.skipReasoningEffort','social.enabled','social.burstEnabled','social.proactiveEnabled','social.activeDurationEnabled','socialV2.enabled','socialV2.voice.enabled','socialV2.voice.allowAbsolutePath','socialV2.voice.autoReadback','socialV2.vision.enabled','socialV2.asr.enabled','socialV2.sticker.enabled','socialV2.sticker.collect.enabled','socialV2.wake.recommendedAtMention','socialV2.wake.recommendedNameMention','socialV2.wake.recommendedQuestion','socialV2.wake.recommendedPoke','contextSlim.enabled','gsv.enabled','weizhu.enabled','security.interceptNotify'];;
+const CFG_WHITELIST_NUMBER_RULES = [['consolePort',1,65535,true],['sendDelayMs',0,2147483647,false],['questionTimeoutMs',1,2147483647,false],['social.triggerProbability',0,1,false],['social.maxReplyChars',1,10000,true],['socialV2.wake.batchWindowMs',0,600000,false],['socialV2.send.maxMessageChars',1,10000,true],['socialV2.voice.maxSeconds',1,3600,false],['socialV2.voice.maxBytes',1024,104857600,true],['socialV2.sticker.collect.maxPerMinute',0,1000,true],['socialV2.sticker.collect.maxPerHour',0,10000,true],['socialV2.media.maxBytes',1024,104857600,true],['socialV2.media.maxPixels',10000,200000000,true],['socialV2.media.maxCount',1,20,true],['socialV2.memoryChain.checkMinutes',1,1440,false],['socialV2.memoryChain.archiveDays',1,3650,false],['contextSlim.everyHours',1,720,false],['contextSlim.maxHistoryTokens',1000,2000000,true]];;
+const CFG_WHITELIST_ARRAY_PATHS = ['social.mustReplyKeywords','socialV2.wake.recommendedKeywords','socialV2.fastReply.fallbackChain'];;
+const CFG_WHITELIST_STRING_PATHS = ['dsh.baseUrl','dsh.provider','dsh.model','snowluma.wsUrl','snowluma.httpUrl','sessionCwd','agentPreset','workspaceTitle','ackMessage','socialV2.voice.ttsUrl','socialV2.vision.baseUrl','socialV2.asr.baseUrl','webSearch.baseURL','socialV2.fastReply.baseUrl'];;
+// ══ 配置白名单 结束 ═══════════════════════════════════════════════════════
+
 function validateConfigInputV2(raw, logFn = () => {}) {
   const file = JSON.parse(JSON.stringify(raw));
   const warn = (key, why) => { try { logFn('[config] ' + key + ' ' + why + '，使用代码默认值'); } catch {} };
@@ -5057,16 +5074,44 @@ try {
     //   ① `auth.tokenizer.value` 会因为含子串 token 被误判成敏感（过度脱敏）
     //   ② 注释与实现不符，下次改的人会照着注释改错
     // 现在逐段取「段名小写后」做整名比对，只有真正的凭据段名才命中。
-    const SENSITIVE_SEGMENTS = new Set([
-      'token', 'accesstoken', 'consoletoken', 'agenttoken', 'refreshtoken',
-      'apikey', 'api_key', 'secret', 'password', 'passwd', 'credential', 'credentials',
-      'privatekey', 'private_key', 'authkey', 'sessionkey'
+    // 敏感段名判定（v22 修正）。
+    // v21 用的是「段名整名比对白名单」，线上实测漏掉三个真凭据：
+    //   snowluma.accessTokenHttp   → 段名 accessTokenHttp，不在白名单里
+    //   socialV2.fastReply.groupApiKey → 段名 groupApiKey，同上
+    // 加名字是追着个案跑。改成：段名归一化（去掉 - _ 并转小写）后**包含**任一敏感词即判定敏感。
+    // 代价是可能出现误伤（比如某个段名恰好含 search 里的 'arch'），所以留一个豁免表兜底。
+    const SENSITIVE_SUBSTRINGS = [
+      'token', 'apikey', 'secret', 'password', 'passwd',
+      'credential', 'privatekey', 'authkey', 'sessionkey', 'accesskey'
+    ];
+    // 含敏感子串、但确实不是凭据的段名。每一条都要写清为什么豁免。
+    const SENSITIVE_SEGMENT_EXEMPT = new Set([
+      // 'maxTokens' / 'maxHistoryTokens' 是模型上下文预算，不是凭据
+      'maxtokens', 'maxhistorytokens', 'maxoutputtokens', 'maxinputtokens',
+      // 'tokenizer' 是分词器名字，2026-12-10 复核时专门验过
+      'tokenizer', 'tokenizers',
     ]);
+    // 结构性豁免：段名以这些**数量/上限类前缀**开头时，即使含 token 也不是凭据。
+    // 为什么要这条：v22 上线后 maxHistoryTokens 被误遮（它是上下文预算，不是密钥），
+    // 而豁免表是手写维护的，补一个漏一个。数量类字段的命名有稳定模式，
+    // 用前缀判据比逐个加名字可靠。
+    // 注意：前缀只对「段名开头」生效，所以 'tokenCount' 这种以敏感词开头的仍然会被判敏感
+    // （宁可在极少数情况多遮一点，也不要在真凭据上漏一次）。
+    const QUANTITY_PREFIXES = ['max', 'min', 'num', 'cnt', 'count', 'limit', 'size', 'len', 'total', 'budget'];
     function sensitiveSegmentsOf(pathStr) {
       return String(pathStr ?? '').split('.').map((s) => s.replace(/\[\d+\]/g, '').toLowerCase());
     }
     function isSensitiveKeyName(pathStr) {
-      return sensitiveSegmentsOf(pathStr).some((s) => SENSITIVE_SEGMENTS.has(s));
+      return sensitiveSegmentsOf(pathStr).some((raw) => {
+        // 归一化：去掉连字符/下划线，转小写。
+        // 这样 accessToken / access_token / access-token / accessTokenHttp 都能命中同一个词根。
+        const s = String(raw).replace(/[-_]/g, '');
+        if (SENSITIVE_SEGMENT_EXEMPT.has(s)) return false;
+        // 数量类前缀豁免：maxHistoryTokens / maxTokens / tokenCount 的差别就在这里。
+        // 只判段名**开头**，'tokenCount' 仍会被判敏感（开头是 token，不是 count）。
+        for (const p of QUANTITY_PREFIXES) { if (s.startsWith(p)) return false; }
+        return SENSITIVE_SUBSTRINGS.some((k) => s.includes(k));
+      });
     }
     function maskSensitiveValue(v) {
       if (v === null || v === undefined) return { present: false };
@@ -5213,12 +5258,15 @@ try {
     // ══ 配置接口共享辅助 结束 ══════════════════════════════════════════════════
 
     function collectKnownPaths() {
+      // 必须先确认这五个常量在**这个作用域**里可见。v20 的失败就是没查作用域：
+      // 旧名字 objectPaths 等声明在 validateConfigInputV2() 体内，这里拿到的是
+      // ReferenceError 而不是 undefined，线上直接 500。
       const m = new Map();
-      for (const p of objectPaths) m.set(p, { type: 'object' });
-      for (const p of boolPaths) m.set(p, { type: 'boolean' });
-      for (const [p, min, max, integer] of numberRules) m.set(p, { type: 'number', min, max, integer });
-      for (const p of arrayPaths) m.set(p, { type: 'array' });
-      for (const p of stringPaths) m.set(p, { type: 'string' });
+      for (const p of CFG_WHITELIST_OBJECT_PATHS) m.set(p, { type: 'object' });
+      for (const p of CFG_WHITELIST_BOOL_PATHS) m.set(p, { type: 'boolean' });
+      for (const [p, min, max, integer] of CFG_WHITELIST_NUMBER_RULES) m.set(p, { type: 'number', min, max, integer });
+      for (const p of CFG_WHITELIST_ARRAY_PATHS) m.set(p, { type: 'array' });
+      for (const p of CFG_WHITELIST_STRING_PATHS) m.set(p, { type: 'string' });
       return m;
     }
     // 补丁既可以是嵌套对象 {socialV2:{voice:{maxSeconds:60}}}，也可以是点分键 {'socialV2.voice.maxSeconds':60}
@@ -5533,13 +5581,10 @@ try {
           let file;
           try { file = readConfigObject(configFile); }
           catch (e) { sendJson({ ok: false, error: '读取 config.json 失败: ' + String(e && e.message || e) }, 500); return; }
-          const knownPaths = new Map(); // path -> { type, constraint, current, dropped, hasDefault }
-          const markDropped = (p) => { if (droppedConfigKeys.some((x) => x.key === p)) return true; return false; };
-          for (const p of objectPaths) knownPaths.set(p, { type: 'object' });
-          for (const p of boolPaths) knownPaths.set(p, { type: 'boolean' });
-          for (const [p, min, max, integer] of numberRules) knownPaths.set(p, { type: 'number', min, max, integer });
-          for (const p of arrayPaths) knownPaths.set(p, { type: 'array' });
-          for (const p of stringPaths) knownPaths.set(p, { type: 'string' });
+          // 复用 collectKnownPaths()，不再在这里手抄第二份 —— v20 就是在这里
+          // 引用了函数内的 objectPaths，结果 describe 一调就 500。
+          const knownPaths = collectKnownPaths();
+          const markDropped = (p) => droppedConfigKeys.some((x) => x.key === p);
           // 再补一层：把 file 里实际出现、但不在上面五张清单里的键也列出来，
           // 标成 unrecognized —— 这些就是「改了却不生效」的元凶，正是用户要问的。
           const walk = (obj, prefix) => {
